@@ -1,0 +1,10 @@
+.env
+runs/
+node_modules/
+__pycache__/
+*.pyc
+.venv/
+venv/
+dist/
+build/
+.superpowers/
