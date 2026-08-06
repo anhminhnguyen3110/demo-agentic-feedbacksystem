@@ -1,0 +1,76 @@
+from datetime import datetime
+
+from pgvector.sqlalchemy import VECTOR
+from sqlalchemy import BigInteger, ForeignKey, JSON, String, Text, text
+from sqlalchemy.orm import Mapped, mapped_column, relationship
+
+from src.infrastructure.database.base import Base
+
+EMBEDDING_DIM = 384
+
+
+class TimestampMixin:
+    created_at: Mapped[datetime] = mapped_column(server_default=text("now()"))
+
+
+class Customer(Base, TimestampMixin):
+    __tablename__ = "customers"
+
+    id: Mapped[int] = mapped_column(BigInteger, primary_key=True, autoincrement=False)
+    email: Mapped[str] = mapped_column(String(255), unique=True)
+    tier: Mapped[str] = mapped_column(String(50))
+    tenure_months: Mapped[int]
+
+    tickets: Mapped[list["CustomerTicket"]] = relationship(back_populates="customer")
+    orders: Mapped[list["CustomerOrder"]] = relationship(back_populates="customer")
+
+
+class CustomerTicket(Base, TimestampMixin):
+    __tablename__ = "customer_tickets"
+
+    id: Mapped[int] = mapped_column(BigInteger, primary_key=True)
+    customer_id: Mapped[int] = mapped_column(ForeignKey("customers.id"))
+    summary: Mapped[str] = mapped_column(Text)
+
+    customer: Mapped["Customer"] = relationship(back_populates="tickets")
+
+
+class CustomerOrder(Base, TimestampMixin):
+    __tablename__ = "customer_orders"
+
+    id: Mapped[int] = mapped_column(BigInteger, primary_key=True)
+    customer_id: Mapped[int] = mapped_column(ForeignKey("customers.id"))
+    product_name: Mapped[str] = mapped_column(String(255))
+    amount_usd: Mapped[float]
+
+    customer: Mapped["Customer"] = relationship(back_populates="orders")
+
+
+class Policy(Base, TimestampMixin):
+    __tablename__ = "policies"
+
+    id: Mapped[int] = mapped_column(BigInteger, primary_key=True, autoincrement=False)
+    title: Mapped[str] = mapped_column(String(255))
+    content: Mapped[str] = mapped_column(Text)
+    embedding: Mapped[list[float]] = mapped_column(VECTOR(EMBEDDING_DIM))
+
+
+class CsGuideline(Base, TimestampMixin):
+    __tablename__ = "cs_guidelines"
+
+    id: Mapped[int] = mapped_column(BigInteger, primary_key=True, autoincrement=False)
+    category: Mapped[str] = mapped_column(String(100))
+    content: Mapped[str] = mapped_column(Text)
+    embedding: Mapped[list[float]] = mapped_column(VECTOR(EMBEDDING_DIM))
+
+
+class FeedbackSubmission(Base, TimestampMixin):
+    __tablename__ = "feedback_submissions"
+
+    id: Mapped[int] = mapped_column(BigInteger, primary_key=True)
+    customer_id: Mapped[int | None] = mapped_column(ForeignKey("customers.id"), nullable=True)
+    channel: Mapped[str] = mapped_column(String(50))
+    text: Mapped[str] = mapped_column(Text)
+    classification: Mapped[dict | None] = mapped_column(JSON, nullable=True)
+    report: Mapped[dict | None] = mapped_column(JSON, nullable=True)
+    status: Mapped[str] = mapped_column(String(50), default="processing")
