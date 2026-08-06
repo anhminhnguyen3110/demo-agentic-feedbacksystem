@@ -15,7 +15,7 @@ SYSTEM_PROMPT = (
 )
 
 
-def build_agent(session, llm: BaseChatModel | None = None):
+def build_agent(session, checkpointer, llm: BaseChatModel | None = None):
     model = llm or ChatOpenAI(
         model=settings.nvidia_model,
         base_url=settings.nvidia_base_url,
@@ -23,5 +23,13 @@ def build_agent(session, llm: BaseChatModel | None = None):
         temperature=0,
     )
     tools, captured_reports, captured_classifications = build_tools(session, model)
-    agent = create_deep_agent(model=model, tools=tools, system_prompt=SYSTEM_PROMPT)
+    agent = create_deep_agent(
+        model=model,
+        tools=tools,
+        system_prompt=SYSTEM_PROMPT,
+        interrupt_on={
+            "generate_report": {"allowed_decisions": ["approve", "edit", "reject"]},
+        },
+        checkpointer=checkpointer,
+    )
     return agent, captured_reports, captured_classifications

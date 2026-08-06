@@ -4,6 +4,7 @@ import sqlalchemy as sa
 from sqlalchemy.ext.asyncio import create_async_engine, async_sessionmaker
 from testcontainers.postgres import PostgresContainer
 
+from src.infrastructure.checkpoint import checkpointer_lifespan
 from src.infrastructure.database.base import Base
 
 
@@ -24,3 +25,9 @@ async def db_session(postgres_container):
     async with session_factory() as session:
         yield session
     await engine.dispose()
+
+
+@pytest_asyncio.fixture
+async def tmp_checkpointer():
+    async with checkpointer_lifespan() as checkpointer:
+        yield checkpointer
