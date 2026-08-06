@@ -26,7 +26,7 @@ class _FakeAgent:
 def patch_agent(monkeypatch):
     monkeypatch.setattr(
         "src.modules.feedback.service.build_agent",
-        lambda session, llm=None: (_FakeAgent(), [_FAKE_REPORT]),
+        lambda session, llm=None: (_FakeAgent(), [_FAKE_REPORT], []),
     )
 
 

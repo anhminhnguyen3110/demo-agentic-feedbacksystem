@@ -35,8 +35,9 @@ class _NoopLLM(BaseChatModel):
 
 @pytest.mark.asyncio
 async def test_build_agent_registers_all_five_tools(db_session):
-    agent, captured_reports = build_agent(session=db_session, llm=_NoopLLM())
+    agent, captured_reports, captured_classifications = build_agent(session=db_session, llm=_NoopLLM())
     assert captured_reports == []
+    assert captured_classifications == []
     graph = agent.get_graph()
     tool_node_names = {node for node in graph.nodes if "tools" in node.lower() or node in {
         "classify_feedback", "get_customer_profile", "get_cs_guidelines", "get_policy", "generate_report",

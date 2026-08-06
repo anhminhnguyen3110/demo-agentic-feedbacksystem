@@ -8,15 +8,20 @@ from src.modules.feedback.embeddings import embed_text
 from src.modules.feedback.schemas import Classification, FeedbackReport
 
 
-def build_tools(session: AsyncSession, classifier_llm: BaseChatModel) -> tuple[list, list[dict]]:
+def build_tools(
+    session: AsyncSession, classifier_llm: BaseChatModel
+) -> tuple[list, list[dict], list[dict]]:
     captured_reports: list[dict] = []
+    captured_classifications: list[dict] = []
 
     @tool
     async def classify_feedback(text: str) -> dict:
         """Classify customer feedback text into a category and urgency level with a confidence score."""
         structured_classifier = classifier_llm.with_structured_output(Classification)
         result = await structured_classifier.ainvoke(f"Classify this customer feedback.\n\nFeedback: {text}")
-        return result.model_dump()
+        result_dict = result.model_dump()
+        captured_classifications.append(result_dict)
+        return result_dict
 
     @tool
     async def get_customer_profile(customer_id: int) -> dict:
@@ -26,7 +31,14 @@ def build_tools(session: AsyncSession, classifier_llm: BaseChatModel) -> tuple[l
             return customer
         if customer is None:
             return {"found": False}
-        return {"found": True, "email": customer.email, "tier": customer.tier, "tenure_months": customer.tenure_months}
+        return {
+            "found": True,
+            "email": customer.email,
+            "tier": customer.tier,
+            "tenure_months": customer.tenure_months,
+            "tickets": [t.summary for t in customer.tickets],
+            "orders": [{"product_name": o.product_name, "amount_usd": o.amount_usd} for o in customer.orders],
+        }
 
     @tool
     async def get_cs_guidelines(category: str) -> dict:
@@ -75,4 +87,4 @@ def build_tools(session: AsyncSession, classifier_llm: BaseChatModel) -> tuple[l
         return report_dict
 
     tools = [classify_feedback, get_customer_profile, get_cs_guidelines, get_policy, generate_report]
-    return tools, captured_reports
+    return tools, captured_reports, captured_classifications

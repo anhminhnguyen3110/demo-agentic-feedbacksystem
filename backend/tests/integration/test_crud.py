@@ -14,6 +14,10 @@ async def test_get_customer_profile_found_and_missing(db_session):
 
     assert found is not None
     assert found.email == "amy.chen@example.com"
+    assert len(found.tickets) == 1
+    assert found.tickets[0].summary == "Late delivery on order #4821, resolved with partial refund"
+    assert len(found.orders) == 1
+    assert found.orders[0].product_name == "Pro Plan Annual"
     assert missing is None
 
 

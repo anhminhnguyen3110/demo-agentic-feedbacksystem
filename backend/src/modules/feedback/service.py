@@ -13,17 +13,22 @@ class FeedbackService:
     async def submit(self, customer_id: int | None, channel: str, text: str) -> dict:
         submission = await crud.create_feedback_submission(self.session, customer_id, channel, text)
         langfuse_context.update_current_trace(name=f"feedback-{submission.id}", session_id=str(submission.id))
-        agent, captured_reports = build_agent(session=self.session)
+        agent, captured_reports, captured_classifications = build_agent(session=self.session)
         await agent.ainvoke({"messages": text})
 
         if not captured_reports:
             raise ValueError("agent did not produce a report")
         report_dict = captured_reports[-1]
+        classification = (
+            captured_classifications[-1]
+            if captured_classifications
+            else {"category": report_dict["category"], "urgency": report_dict["urgency"]}
+        )
 
         await crud.update_feedback_submission(
             self.session,
             submission,
-            classification={"category": report_dict["category"], "urgency": report_dict["urgency"]},
+            classification=classification,
             report=report_dict,
             status="awaiting_review",
         )

@@ -22,6 +22,6 @@ def build_agent(session, llm: BaseChatModel | None = None):
         api_key=settings.nvidia_api_key,
         temperature=0,
     )
-    tools, captured_reports = build_tools(session, model)
+    tools, captured_reports, captured_classifications = build_tools(session, model)
     agent = create_deep_agent(model=model, tools=tools, system_prompt=SYSTEM_PROMPT)
-    return agent, captured_reports
+    return agent, captured_reports, captured_classifications
