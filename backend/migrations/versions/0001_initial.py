@@ -20,14 +20,14 @@ def upgrade() -> None:
         sa.Column("email", sa.String(255), unique=True, nullable=False),
         sa.Column("tier", sa.String(50), nullable=False),
         sa.Column("tenure_months", sa.Integer, nullable=False),
-        sa.Column("created_at", sa.DateTime, server_default=sa.text("now()")),
+        sa.Column("created_at", sa.DateTime, nullable=False, server_default=sa.text("now()")),
     )
     op.create_table(
         "customer_tickets",
         sa.Column("id", sa.BigInteger, primary_key=True),
         sa.Column("customer_id", sa.BigInteger, sa.ForeignKey("customers.id"), nullable=False),
         sa.Column("summary", sa.Text, nullable=False),
-        sa.Column("created_at", sa.DateTime, server_default=sa.text("now()")),
+        sa.Column("created_at", sa.DateTime, nullable=False, server_default=sa.text("now()")),
     )
     op.create_table(
         "customer_orders",
@@ -35,7 +35,7 @@ def upgrade() -> None:
         sa.Column("customer_id", sa.BigInteger, sa.ForeignKey("customers.id"), nullable=False),
         sa.Column("product_name", sa.String(255), nullable=False),
         sa.Column("amount_usd", sa.Float, nullable=False),
-        sa.Column("created_at", sa.DateTime, server_default=sa.text("now()")),
+        sa.Column("created_at", sa.DateTime, nullable=False, server_default=sa.text("now()")),
     )
     op.create_table(
         "policies",
@@ -43,7 +43,7 @@ def upgrade() -> None:
         sa.Column("title", sa.String(255), nullable=False),
         sa.Column("content", sa.Text, nullable=False),
         sa.Column("embedding", VECTOR(EMBEDDING_DIM), nullable=False),
-        sa.Column("created_at", sa.DateTime, server_default=sa.text("now()")),
+        sa.Column("created_at", sa.DateTime, nullable=False, server_default=sa.text("now()")),
     )
     op.create_table(
         "cs_guidelines",
@@ -51,7 +51,7 @@ def upgrade() -> None:
         sa.Column("category", sa.String(100), nullable=False),
         sa.Column("content", sa.Text, nullable=False),
         sa.Column("embedding", VECTOR(EMBEDDING_DIM), nullable=False),
-        sa.Column("created_at", sa.DateTime, server_default=sa.text("now()")),
+        sa.Column("created_at", sa.DateTime, nullable=False, server_default=sa.text("now()")),
     )
     op.create_table(
         "feedback_submissions",
@@ -62,7 +62,7 @@ def upgrade() -> None:
         sa.Column("classification", sa.JSON, nullable=True),
         sa.Column("report", sa.JSON, nullable=True),
         sa.Column("status", sa.String(50), nullable=False, server_default="processing"),
-        sa.Column("created_at", sa.DateTime, server_default=sa.text("now()")),
+        sa.Column("created_at", sa.DateTime, nullable=False, server_default=sa.text("now()")),
     )
 
 
