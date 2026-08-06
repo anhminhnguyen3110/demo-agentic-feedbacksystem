@@ -81,3 +81,22 @@ Langfuse v2 traces the full run (classify span, each retrieval span, report-gene
 - 100% test coverage gate — dropped; tests still cover unit/integration/e2e.
 - Multi-agent orchestration — single agent is sufficient for a linear pipeline.
 - Real reasoning-trace passthrough from the NVIDIA model — Langfuse tool-call tracing covers the observability requirement.
+
+## Known Limitations
+
+- **Langfuse tracing depth**: Langfuse v2's LangChain `CallbackHandler` integration is
+  incompatible with `deepagents`'s `langchain>=1.3.14` requirement in this environment
+  (the legacy `langchain.callbacks` module that langfuse 2.x imports was removed in
+  langchain v1). Tracing was switched to `langfuse.decorators.observe` /
+  `langfuse_context`, which produces one trace per feedback submission but does NOT
+  auto-instrument the agent's internal classify/retrieve/generate steps as sub-spans,
+  unlike the originally-planned `CallbackHandler` approach. Each trace is a single span
+  covering the whole `FeedbackService.submit()` call rather than a nested tree of
+  per-tool-call spans.
+- **No automated coverage of the real agent path**: the real (non-faked) agent path — a
+  live NVIDIA model call driving deepagents' tool-calling loop, ending in
+  `generate_report` being called and `captured_reports` being non-empty — has zero
+  automated test coverage; every test in the suite fakes either the LLM or the whole
+  agent. This needs one manual smoke test with live `NVIDIA_API_KEY`/`LANGFUSE_*`
+  credentials before final submission, confirming (a) a report comes back, (b) a trace
+  appears in the Langfuse UI.
