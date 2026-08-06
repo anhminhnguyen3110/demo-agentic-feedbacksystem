@@ -99,12 +99,26 @@ See [docs/ARCHITECTURE.md](../../ARCHITECTURE.md) for diagrams of the resulting 
 - **Langfuse tracing depth**: Langfuse v2's LangChain `CallbackHandler` integration is
   incompatible with `deepagents`'s `langchain>=1.3.14` requirement in this environment
   (the legacy `langchain.callbacks` module that langfuse 2.x imports was removed in
-  langchain v1). Tracing was switched to `langfuse.decorators.observe` /
-  `langfuse_context`, which produces one trace per feedback submission but does NOT
-  auto-instrument the agent's internal classify/retrieve/generate steps as sub-spans,
-  unlike the originally-planned `CallbackHandler` approach. Each trace is a single span
-  covering the whole `FeedbackService.submit()` call rather than a nested tree of
-  per-tool-call spans.
+  langchain v1). Tracing uses `langfuse.decorators.observe` / `langfuse_context` instead,
+  which does NOT auto-instrument the agent's internal classify/retrieve/generate steps as
+  sub-spans, unlike the originally-planned `CallbackHandler` approach — each trace is a
+  single span covering the whole decorated method rather than a nested tree of
+  per-tool-call spans. Since HITL splits one submission's agent run across two HTTP
+  requests, `@observe()` now decorates both `FeedbackService.stream_run` (the initial
+  classify/retrieve/interrupt run) and `FeedbackService.review` (the resumed
+  `generate_report` run) instead of a single `submit()`. This produces **two spans per
+  submission** — `feedback-{id}-stream` and `feedback-{id}-review` — rather than one, but
+  both are tagged with the same `session_id=str(submission_id)`, so Langfuse's UI groups
+  them together as one session even though they're technically separate traces.
+  `stream_run` is an async generator; empirically verified against the installed
+  `langfuse==2.60.10` that `@observe()` detects this via `inspect.isasyncgen` and wraps
+  iteration lazily (the span stays open across the whole `async for` consumption, closing
+  only once the generator is exhausted), not just the instant, code-free act of
+  constructing the generator object — so no restructuring into an inner helper was
+  needed. Also confirmed empirically: with `langfuse_public_key`/`langfuse_secret_key`
+  unset (this project's default), the Langfuse client logs a "client is disabled" warning
+  and no-ops rather than raising, so `@observe()` doesn't break `create`/`stream_run`/
+  `review` in the test suite or any other credential-less environment.
 - **No automated coverage of the real agent path**: the real (non-faked) agent path — a
   live NVIDIA model call driving deepagents' tool-calling loop, ending in
   `generate_report` being called and `captured_reports` being non-empty — has zero

@@ -1,5 +1,6 @@
 import json
 
+from langfuse.decorators import langfuse_context, observe
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from src.infrastructure import storage
@@ -24,7 +25,11 @@ class FeedbackService:
             await crud.create_attachment(self.session, submission.id, filename, mime_type, object_key, extracted_text)
         return {"id": submission.id, "status": submission.status}
 
+    @observe()
     async def stream_run(self, submission_id: int):
+        langfuse_context.update_current_trace(
+            name=f"feedback-{submission_id}-stream", session_id=str(submission_id)
+        )
         submission = await crud.get_feedback_submission(self.session, submission_id)
         if submission is None:
             yield "event: error\ndata: not found\n\n"
@@ -69,7 +74,11 @@ class FeedbackService:
             )
             yield f"event: done\ndata: {json.dumps(captured_reports[-1])}\n\n"
 
+    @observe()
     async def review(self, submission_id: int, decision: dict) -> dict | None:
+        langfuse_context.update_current_trace(
+            name=f"feedback-{submission_id}-review", session_id=str(submission_id)
+        )
         submission = await crud.get_feedback_submission(self.session, submission_id)
         if submission is None:
             return None
