@@ -1,0 +1,66 @@
+const BASE = "/api/v1"
+
+export type FeedbackReport = {
+  summary: string
+  category: string
+  urgency: string
+  customer_context: string
+  policy_references: string[]
+  suggested_actions: string[]
+  confidence: number
+  needs_human_review: boolean
+}
+
+export type FeedbackDetail = {
+  id: number
+  status: string
+  report: FeedbackReport | null
+}
+
+export type Attachment = {
+  id: number
+  filename: string
+  mime_type: string
+  extracted_text: string | null
+}
+
+export type ReviewDecision = {
+  type: "approve" | "edit" | "reject"
+  edited_action?: { name: string; args: Record<string, unknown> }
+  message?: string
+}
+
+async function parseOrThrow<T>(res: Response): Promise<T> {
+  if (!res.ok) {
+    throw new Error(await res.text())
+  }
+  return res.json() as Promise<T>
+}
+
+export async function submitFeedback(formData: FormData): Promise<{ id: number; status: string }> {
+  const res = await fetch(`${BASE}/feedback`, { method: "POST", body: formData })
+  return parseOrThrow(res)
+}
+
+export async function getFeedback(id: number): Promise<FeedbackDetail> {
+  const res = await fetch(`${BASE}/feedback/${id}`)
+  return parseOrThrow(res)
+}
+
+export async function listAttachments(id: number): Promise<Attachment[]> {
+  const res = await fetch(`${BASE}/feedback/${id}/attachments`)
+  return parseOrThrow(res)
+}
+
+export function attachmentContentUrl(submissionId: number, attachmentId: number): string {
+  return `${BASE}/feedback/${submissionId}/attachments/${attachmentId}/content`
+}
+
+export async function reviewFeedback(id: number, decision: ReviewDecision): Promise<FeedbackDetail> {
+  const res = await fetch(`${BASE}/feedback/${id}/review`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify(decision),
+  })
+  return parseOrThrow(res)
+}

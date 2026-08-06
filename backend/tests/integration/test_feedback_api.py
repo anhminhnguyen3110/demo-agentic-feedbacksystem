@@ -169,3 +169,31 @@ async def test_stream_twice_after_interrupt_does_not_rerun_agent(client, db_sess
     assert any("awaiting_review" in chunk for chunk in chunks)
     assert len(fakes) == 1
     assert fakes[0].astream_calls == 1
+
+
+@pytest.mark.asyncio
+async def test_list_and_fetch_attachment_content(client, db_session, patch_agent):
+    await seed(db_session)
+
+    submit_response = await client.post(
+        "/api/v1/feedback",
+        data={"customer_id": "3", "channel": "email", "text": "see attached"},
+        files={"files": ("note.txt", b"extra context", "text/plain")},
+    )
+    submission_id = submit_response.json()["id"]
+
+    list_response = await client.get(f"/api/v1/feedback/{submission_id}/attachments")
+    assert list_response.status_code == 200
+    attachments = list_response.json()
+    assert len(attachments) == 1
+    assert attachments[0]["filename"] == "note.txt"
+    assert attachments[0]["extracted_text"] == "extra context"
+    attachment_id = attachments[0]["id"]
+
+    content_response = await client.get(f"/api/v1/feedback/{submission_id}/attachments/{attachment_id}/content")
+    assert content_response.status_code == 200
+    assert content_response.content == b"extra context"
+    assert content_response.headers["content-type"].startswith("text/plain")
+
+    missing_response = await client.get(f"/api/v1/feedback/{submission_id}/attachments/999999/content")
+    assert missing_response.status_code == 404
