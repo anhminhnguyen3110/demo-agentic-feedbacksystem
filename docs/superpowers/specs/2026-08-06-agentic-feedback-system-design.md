@@ -1,0 +1,83 @@
+# Agentic Customer Feedback System — Design
+
+Date: 2026-08-06
+Source: `Technical Assessment.pdf`, `Test Assessment Instructions.docx`
+
+## Purpose
+
+Automate the CS feedback pipeline: free-text feedback in, classified +
+grounded + actionable report out, with a human-in-the-loop review step
+before any action is taken.
+
+## Scope decision (explicit, non-default)
+
+The assessment's own stated scope is a focused CLI/API prototype
+(mock JSON data sources, no deployment infra, no UI polish, 1-2 day
+budget, evaluated partly on *not* over-engineering). The project owner
+has explicitly chosen to build a full production-shaped stack instead
+(FastAPI + React + Postgres/pgvector + Docker + Langfuse), accepting the
+risk that this scores worse on the assessment's "Judgment" and "Code
+quality: not over-engineered" criteria. This is a deliberate override,
+not an oversight — recorded here so it isn't second-guessed mid-build.
+
+## Architecture
+
+```
+backend/         FastAPI app (benavlabs/FastAPI-boilerplate structure)
+frontend/        React + TypeScript (react-boilerplate conventions) + Tailwind
+docker-compose.yml
+```
+
+### Backend
+
+- Layout: `app/core`, `app/api/v1`, `app/models`, `app/schemas`, `app/crud`, `app/services`.
+- DB: PostgreSQL + pgvector.
+  - `customers`, `customer_tickets`, `customer_orders` — relational lookup by id.
+  - `policies`, `cs_guidelines` — each row has an `embedding vector` column, retrieved by semantic similarity against the classified category + feedback text.
+  - `feedback_submissions` — stores input, classification, retrieved context refs, generated report, review status.
+- API:
+  - `POST /api/v1/feedback` — accept text + metadata (customer id/email, channel, timestamp), run the agent pipeline synchronously, return the report.
+  - `GET /api/v1/feedback/{id}` — fetch a stored report.
+  - `POST /api/v1/feedback/{id}/review` — human-in-the-loop stub: officer marks approve / edit / reject.
+  - `GET /api/v1/health`.
+- Agent (`app/services/agent/`): deepagents-based single agent (not multi-agent — the pipeline is linear: classify → retrieve → report, no need for isolated sub-agent contexts).
+  - Tools: `classify_feedback` (dedicated structured-output call — chosen over folding classification into the main reasoning turn because it gives a deterministic, independently-testable step and clean tracing, at the cost of one extra LLM round-trip), `get_customer_profile`, `get_cs_guidelines`, `get_policy` (pgvector similarity search), `generate_report` (schema-validated final tool).
+  - Model: NVIDIA NIM endpoint (`nvidia/nemotron-3-ultra-550b-a55b`) via an OpenAI-compatible `ChatOpenAI` client, wired into deepagents like any LangChain chat model.
+  - Tracing: Langfuse v2 SDK wraps every agent/tool call as a span.
+- DI: FastAPI `Depends` for DB session, agent service, Langfuse client — no component reaches for a global.
+- Migrations: Alembic. A seed script populates sample customers/policies/guidelines.
+
+### Frontend
+
+- react-boilerplate's structural conventions (feature folders, container/component split) implemented on a current Vite + TypeScript + Tailwind base — not the archived repo's actual CRA/immutable.js/styled-components toolchain, which would ship known-stale, low-quality dependencies into a project graded partly on code quality.
+- Two views: submit-feedback form, report list/detail with the review action.
+
+## Data flow
+
+Feedback text + metadata → `classify_feedback` → category-driven retrieval (`get_customer_profile`, `get_cs_guidelines`, `get_policy`) → agent synthesizes → `generate_report` → persisted to `feedback_submissions` → returned to caller / rendered in frontend.
+
+## Error handling
+
+- Ambiguous classification: low-confidence score sets `needs_human_review: true` on the report; pipeline does not block.
+- Missing record (customer/policy/guideline lookup miss): tool returns a `{"found": false}` sentinel, never raises; the report notes the gap explicitly instead of inventing data.
+- Tool/LLM call failure: retried up to 2 times, then a structured error object is fed back to the agent so it degrades the report's confidence rather than crashing the request.
+
+## Observability
+
+Langfuse v2 traces the full run (classify span, each retrieval span, report-generation span). No separate raw-reasoning log pipeline for the NVIDIA model's `reasoning_content` — Langfuse's tool-call trace is the single observability surface.
+
+## Testing
+
+- Backend: pytest — unit (pure logic: schema validation, classification parsing), integration (real Postgres via test containers, no mocked DB), e2e (HTTP calls against a running instance with a migrated test DB). No fixed coverage percentage gate.
+- Frontend: Vitest + React Testing Library, no fixed coverage percentage gate.
+- Whole-stack e2e: chrome-devtools MCP driving a real browser against the docker-compose stack (real backend, real Postgres, no mocks).
+
+## Infra
+
+`docker-compose.yml`: `postgres` (pgvector-enabled image), `backend`, `frontend`. Secrets (NVIDIA key, Langfuse keys, DB credentials) come from `.env` (gitignored); `.env.example` documents the variable names only.
+
+## Explicitly out (per project owner's direction)
+
+- 100% test coverage gate — dropped; tests still cover unit/integration/e2e.
+- Multi-agent orchestration — single agent is sufficient for a linear pipeline.
+- Real reasoning-trace passthrough from the NVIDIA model — Langfuse tool-call tracing covers the observability requirement.
