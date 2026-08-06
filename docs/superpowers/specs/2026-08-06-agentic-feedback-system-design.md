@@ -82,6 +82,18 @@ Langfuse v2 traces the full run (classify span, each retrieval span, report-gene
 - Multi-agent orchestration — single agent is sufficient for a linear pipeline.
 - Real reasoning-trace passthrough from the NVIDIA model — Langfuse tool-call tracing covers the observability requirement.
 
+## Revision 2026-08-06b — real HITL middleware, Postgres checkpoint, streaming, attachments
+
+Project owner decisions, superseding the review-stub approach below where they conflict:
+
+- **Multi-agent:** confirmed not needed — pipeline stays linear (classify → retrieve → report), single deepagents loop.
+- **Human-in-the-loop:** replaced the status-update stub with deepagents' real `interrupt_on` (backed by LangChain's `HumanInTheLoopMiddleware`), interrupting on `generate_report` with `allowed_decisions: [approve, edit, reject]`. Requires a checkpointer (below) — LangGraph pauses the graph via `interrupt()`, `agent.ainvoke(..., version="v2")` returns `.interrupts` when paused, and `agent.ainvoke(Command(resume={"decisions": [...]}), config={"configurable": {"thread_id": ...}}, version="v2")` resumes it, possibly from a later, different HTTP request.
+- **Checkpointing:** `AsyncPostgresSaver` (`langgraph-checkpoint-postgres`, psycopg3 — a separate driver/connection from the app's own `asyncpg` SQLAlchemy engine, same Postgres server). `thread_id` = the feedback submission's id. Enables resuming interrupts across requests and lets a UI fetch full message history via `agent.aget_state(config)`.
+- **Streaming:** `agent.astream(..., stream_mode=["messages", "updates"], version="v2")` exposed over the backend's own SSE endpoint (LangChain's docs don't cover the HTTP transport — this part is ours to build). An interrupt appears mid-stream as an `updates` chunk keyed `"__interrupt__"`, giving the UI a discrete "paused, needs review" signal without polling.
+- **Attachments:** images/PDF/text only (no generic binary). Stored in MinIO, referenced from the message/DB by object key — not inlined as base64 in the checkpoint (avoids bloating checkpoint rows). Images are read back and sent to the model as a multimodal image content block at call time; PDFs/text are text-extracted (`pypdf` for PDF) and folded into the feedback text given to the agent. An `attachments` table (submission_id, filename, mime_type, object_key, extracted_text) backs both the agent's grounding and the UI's attachment display.
+
+See [docs/ARCHITECTURE.md](../../ARCHITECTURE.md) for diagrams of the resulting flow.
+
 ## Known Limitations
 
 - **Langfuse tracing depth**: Langfuse v2's LangChain `CallbackHandler` integration is
