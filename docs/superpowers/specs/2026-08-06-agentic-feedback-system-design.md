@@ -112,3 +112,21 @@ See [docs/ARCHITECTURE.md](../../ARCHITECTURE.md) for diagrams of the resulting 
   agent. This needs one manual smoke test with live `NVIDIA_API_KEY`/`LANGFUSE_*`
   credentials before final submission, confirming (a) a report comes back, (b) a trace
   appears in the Langfuse UI.
+- **Mid-stream disconnect leaves execution decoupled from client lifecycle**:
+  `FeedbackService.stream_run` has no `try`/`finally` around the `agent.astream(...)`
+  loop. If an SSE client disconnects mid-run, the async generator may be abandoned
+  before the agent finishes — the in-flight LLM/tool-call work keeps running (real cost)
+  and, if it completes after the generator is orphaned, the final
+  `crud.update_feedback_submission(..., status="completed")` write may never happen,
+  stranding the submission at `"processing"`. Fixing this properly needs decoupling
+  agent execution from the HTTP/SSE connection (e.g. a background task the stream
+  endpoint taps into, rather than driving `astream` directly from the request handler)
+  — a real architecture change, deliberately deferred rather than patched half-way.
+- **Idempotency guards are check-then-act, not atomic**: `stream_run`/`review` check
+  `submission.status` before proceeding, guarding against sequential duplicate calls
+  (retries, double-clicks, a second browser tab opened after the first responded). Two
+  truly concurrent requests for the same `submission_id` arriving before either commits
+  its status transition could both pass the guard and both drive the agent. Would need
+  a `SELECT ... FOR UPDATE` or a conditional `UPDATE ... WHERE status = 'processing'`
+  to close fully; not done, since the realistic threat here is duplicate clicks/retries,
+  not adversarial concurrent racing, and the fix adds real locking complexity.
