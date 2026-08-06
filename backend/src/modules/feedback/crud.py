@@ -2,7 +2,7 @@ from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import selectinload
 
-from src.modules.feedback.models import Customer, CsGuideline, FeedbackSubmission, Policy
+from src.modules.feedback.models import Attachment, Customer, CsGuideline, FeedbackSubmission, Policy
 
 
 async def get_customer_profile(session: AsyncSession, customer_id: int) -> Customer | None:
@@ -58,3 +58,20 @@ async def update_feedback_submission(
 async def get_feedback_submission(session: AsyncSession, submission_id: int) -> FeedbackSubmission | None:
     result = await session.execute(select(FeedbackSubmission).where(FeedbackSubmission.id == submission_id))
     return result.scalar_one_or_none()
+
+
+async def create_attachment(
+    session: AsyncSession, submission_id: int, filename: str, mime_type: str, object_key: str, extracted_text: str | None
+) -> Attachment:
+    attachment = Attachment(
+        submission_id=submission_id, filename=filename, mime_type=mime_type, object_key=object_key, extracted_text=extracted_text
+    )
+    session.add(attachment)
+    await session.commit()
+    await session.refresh(attachment)
+    return attachment
+
+
+async def get_attachments_for_submission(session: AsyncSession, submission_id: int) -> list[Attachment]:
+    result = await session.scalars(select(Attachment).where(Attachment.submission_id == submission_id))
+    return list(result.all())

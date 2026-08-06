@@ -74,3 +74,14 @@ class FeedbackSubmission(Base, TimestampMixin):
     classification: Mapped[dict | None] = mapped_column(JSON, nullable=True)
     report: Mapped[dict | None] = mapped_column(JSON, nullable=True)
     status: Mapped[str] = mapped_column(String(50), default="processing")
+
+
+class Attachment(Base, TimestampMixin):
+    __tablename__ = "attachments"
+
+    id: Mapped[int] = mapped_column(BigInteger, primary_key=True)
+    submission_id: Mapped[int] = mapped_column(ForeignKey("feedback_submissions.id"))
+    filename: Mapped[str] = mapped_column(String(255))
+    mime_type: Mapped[str] = mapped_column(String(100))
+    object_key: Mapped[str] = mapped_column(String(255))
+    extracted_text: Mapped[str | None] = mapped_column(Text, nullable=True)

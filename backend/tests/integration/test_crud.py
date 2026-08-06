@@ -39,3 +39,15 @@ async def test_create_and_get_feedback_submission(db_session):
     assert fetched is not None
     assert fetched.text == "test"
     assert fetched.status == "processing"
+
+
+@pytest.mark.asyncio
+async def test_create_and_list_attachments(db_session):
+    submission = await crud.create_feedback_submission(db_session, customer_id=None, channel="email", text="test")
+    await crud.create_attachment(db_session, submission.id, "receipt.png", "image/png", f"{submission.id}/receipt.png", None)
+    await crud.create_attachment(db_session, submission.id, "note.txt", "text/plain", f"{submission.id}/note.txt", "extracted body")
+
+    attachments = await crud.get_attachments_for_submission(db_session, submission.id)
+
+    assert len(attachments) == 2
+    assert {a.filename for a in attachments} == {"receipt.png", "note.txt"}
