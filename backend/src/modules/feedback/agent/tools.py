@@ -2,6 +2,7 @@ from langchain_core.language_models import BaseChatModel
 from langchain_core.tools import tool
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from src.infrastructure.retry import with_retries
 from src.modules.feedback import crud
 from src.modules.feedback.embeddings import embed_text
 from src.modules.feedback.schemas import Classification, FeedbackReport
@@ -20,7 +21,9 @@ def build_tools(session: AsyncSession, classifier_llm: BaseChatModel) -> tuple[l
     @tool
     async def get_customer_profile(customer_id: int) -> dict:
         """Look up a customer's tier, tenure, and history by customer id."""
-        customer = await crud.get_customer_profile(session, customer_id)
+        customer = await with_retries(crud.get_customer_profile, session, customer_id)
+        if isinstance(customer, dict) and "error" in customer:
+            return customer
         if customer is None:
             return {"found": False}
         return {"found": True, "email": customer.email, "tier": customer.tier, "tenure_months": customer.tenure_months}
@@ -28,7 +31,9 @@ def build_tools(session: AsyncSession, classifier_llm: BaseChatModel) -> tuple[l
     @tool
     async def get_cs_guidelines(category: str) -> dict:
         """Retrieve the CS workflow guideline text relevant to a feedback category."""
-        guidelines = await crud.search_cs_guidelines(session, embed_text(category), top_k=2)
+        guidelines = await with_retries(crud.search_cs_guidelines, session, embed_text(category), top_k=2)
+        if isinstance(guidelines, dict) and "error" in guidelines:
+            return guidelines
         if not guidelines:
             return {"found": False}
         return {"found": True, "guidelines": [g.content for g in guidelines]}
@@ -36,7 +41,9 @@ def build_tools(session: AsyncSession, classifier_llm: BaseChatModel) -> tuple[l
     @tool
     async def get_policy(query: str) -> dict:
         """Retrieve the company policy text relevant to a feedback category or query."""
-        policies = await crud.search_policies(session, embed_text(query), top_k=2)
+        policies = await with_retries(crud.search_policies, session, embed_text(query), top_k=2)
+        if isinstance(policies, dict) and "error" in policies:
+            return policies
         if not policies:
             return {"found": False}
         return {"found": True, "policies": [p.content for p in policies]}

@@ -1,0 +1,27 @@
+from langchain_core.language_models import BaseChatModel
+from langchain_openai import ChatOpenAI
+from deepagents import create_deep_agent
+
+from src.infrastructure.config.settings import settings
+from src.modules.feedback.agent.tools import build_tools
+
+SYSTEM_PROMPT = (
+    "You are a customer support triage agent. For every feedback submission: "
+    "call classify_feedback first, then call get_customer_profile, get_cs_guidelines, "
+    "and get_policy using the classified category, then call generate_report exactly once "
+    "with a report grounded only in the retrieved data. If any lookup returns found=false "
+    "or an error, note the gap in the report instead of inventing data. If classification "
+    "confidence is below 0.6, set needs_human_review to true."
+)
+
+
+def build_agent(session, llm: BaseChatModel | None = None):
+    model = llm or ChatOpenAI(
+        model=settings.nvidia_model,
+        base_url=settings.nvidia_base_url,
+        api_key=settings.nvidia_api_key,
+        temperature=0,
+    )
+    tools, captured_reports = build_tools(session, model)
+    agent = create_deep_agent(model=model, tools=tools, system_prompt=SYSTEM_PROMPT)
+    return agent, captured_reports
