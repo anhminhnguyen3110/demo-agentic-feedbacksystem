@@ -1,0 +1,43 @@
+import { act, renderHook } from "@testing-library/react"
+import { afterEach, describe, expect, it, vi } from "vitest"
+import { MockEventSource } from "../../testutils/MockEventSource"
+import { useFeedbackStream } from "./useFeedbackStream"
+
+describe("useFeedbackStream", () => {
+  afterEach(() => {
+    MockEventSource.instances = []
+    vi.unstubAllGlobals()
+  })
+
+  it("transitions to awaiting_review on an interrupt event", () => {
+    vi.stubGlobal("EventSource", MockEventSource as unknown as typeof EventSource)
+    const { result } = renderHook(() => useFeedbackStream(1))
+
+    expect(result.current.state).toBe("streaming")
+
+    act(() => {
+      MockEventSource.instances[0].emit("interrupt", "{}")
+    })
+
+    expect(result.current.state).toBe("awaiting_review")
+  })
+
+  it("transitions to done on a done event and records it", () => {
+    vi.stubGlobal("EventSource", MockEventSource as unknown as typeof EventSource)
+    const { result } = renderHook(() => useFeedbackStream(2))
+
+    act(() => {
+      MockEventSource.instances[0].emit("done", '{"summary": "ok"}')
+    })
+
+    expect(result.current.state).toBe("done")
+    expect(result.current.events).toContain('{"summary": "ok"}')
+  })
+
+  it("does nothing when submissionId is null", () => {
+    vi.stubGlobal("EventSource", MockEventSource as unknown as typeof EventSource)
+    const { result } = renderHook(() => useFeedbackStream(null))
+    expect(result.current.state).toBe("idle")
+    expect(MockEventSource.instances).toHaveLength(0)
+  })
+})

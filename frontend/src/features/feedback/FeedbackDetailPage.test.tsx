@@ -1,0 +1,89 @@
+import { render, screen, waitFor } from "@testing-library/react"
+import userEvent from "@testing-library/user-event"
+import { MemoryRouter, Route, Routes } from "react-router-dom"
+import { afterEach, describe, expect, it, vi } from "vitest"
+import { MockEventSource } from "../../testutils/MockEventSource"
+import FeedbackDetailPage from "./FeedbackDetailPage"
+
+vi.mock("../../api/client", async () => {
+  const actual = await vi.importActual<typeof import("../../api/client")>("../../api/client")
+  return {
+    ...actual,
+    getFeedback: vi.fn().mockResolvedValue({ id: 42, status: "processing", report: null }),
+    listAttachments: vi.fn().mockResolvedValue([]),
+    reviewFeedback: vi.fn(),
+  }
+})
+
+import { reviewFeedback } from "../../api/client"
+
+function renderAt(id: string) {
+  return render(
+    <MemoryRouter initialEntries={[`/feedback/${id}`]}>
+      <Routes>
+        <Route path="/feedback/:id" element={<FeedbackDetailPage />} />
+      </Routes>
+    </MemoryRouter>,
+  )
+}
+
+describe("FeedbackDetailPage", () => {
+  afterEach(() => {
+    MockEventSource.instances = []
+    vi.unstubAllGlobals()
+    vi.clearAllMocks()
+  })
+
+  it("shows review actions when the stream pauses for interrupt, and submits a decision", async () => {
+    vi.stubGlobal("EventSource", MockEventSource as unknown as typeof EventSource)
+    vi.mocked(reviewFeedback).mockResolvedValue({
+      id: 42,
+      status: "completed",
+      report: {
+        summary: "done",
+        category: "billing_complaint",
+        urgency: "medium",
+        customer_context: "x",
+        policy_references: [],
+        suggested_actions: [],
+        confidence: 0.9,
+        needs_human_review: false,
+      },
+    })
+
+    renderAt("42")
+
+    await waitFor(() => expect(MockEventSource.instances).toHaveLength(1))
+    MockEventSource.instances[0].emit("interrupt", "{}")
+
+    const approveButton = await screen.findByRole("button", { name: /approve/i })
+    const user = userEvent.setup()
+    await user.click(approveButton)
+
+    await waitFor(() => expect(reviewFeedback).toHaveBeenCalledWith(42, { type: "approve" }))
+    expect(await screen.findByText(/done/i)).toBeInTheDocument()
+  })
+
+  it("shows the report on a fresh page load if the submission was already completed earlier", async () => {
+    vi.stubGlobal("EventSource", MockEventSource as unknown as typeof EventSource)
+    const { getFeedback } = await import("../../api/client")
+    vi.mocked(getFeedback).mockResolvedValue({
+      id: 43,
+      status: "completed",
+      report: {
+        summary: "already handled",
+        category: "praise",
+        urgency: "low",
+        customer_context: "x",
+        policy_references: [],
+        suggested_actions: [],
+        confidence: 0.95,
+        needs_human_review: false,
+      },
+    })
+
+    renderAt("43")
+
+    expect(await screen.findByText(/already handled/i)).toBeInTheDocument()
+  })
+})
