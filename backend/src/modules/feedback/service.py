@@ -30,6 +30,10 @@ class FeedbackService:
             yield "event: error\ndata: not found\n\n"
             return
 
+        if submission.status != "processing":
+            yield f"event: status\ndata: {json.dumps({'status': submission.status})}\n\n"
+            return
+
         rows = await crud.get_attachments_for_submission(self.session, submission_id)
         content_blocks = [{"type": "text", "text": submission.text}]
         for row in rows:
@@ -69,6 +73,9 @@ class FeedbackService:
         submission = await crud.get_feedback_submission(self.session, submission_id)
         if submission is None:
             return None
+
+        if submission.status != "awaiting_review":
+            return {"id": submission.id, "status": submission.status, "report": submission.report}
 
         from langgraph.types import Command
 

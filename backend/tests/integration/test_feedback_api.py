@@ -13,13 +13,17 @@ class _FakeAgent:
     def __init__(self, captured_reports, captured_classifications):
         self._captured_reports = captured_reports
         self._captured_classifications = captured_classifications
+        self.astream_calls = 0
+        self.ainvoke_calls = 0
 
     async def astream(self, *args, **kwargs):
+        self.astream_calls += 1
         self._captured_classifications.append({"category": "billing_complaint", "urgency": "medium", "confidence": 0.9})
         yield {"type": "updates", "data": {"model": {"messages": []}}}
         yield {"type": "updates", "data": {"__interrupt__": [{"value": {"action_requests": []}}]}}
 
     async def ainvoke(self, *args, **kwargs):
+        self.ainvoke_calls += 1
         self._captured_reports.append(
             {
                 "summary": "Customer billed twice",
@@ -39,11 +43,15 @@ class _FakeAgent:
 def patch_agent(monkeypatch):
     captured_reports = []
     captured_classifications = []
+    fakes = []
 
     def _build_agent(session, checkpointer, llm=None):
-        return _FakeAgent(captured_reports, captured_classifications), captured_reports, captured_classifications
+        fake = _FakeAgent(captured_reports, captured_classifications)
+        fakes.append(fake)
+        return fake, captured_reports, captured_classifications
 
     monkeypatch.setattr("src.modules.feedback.service.build_agent", _build_agent)
+    return fakes
 
 
 @pytest.fixture
@@ -104,3 +112,60 @@ async def test_submit_rejects_unsupported_file_type(client, db_session, patch_ag
         files={"files": ("archive.zip", b"PK\x03\x04", "application/zip")},
     )
     assert response.status_code == 400
+
+
+@pytest.mark.asyncio
+async def test_review_twice_does_not_resume_completed_thread(client, db_session, patch_agent):
+    fakes = patch_agent
+    await seed(db_session)
+
+    submit_response = await client.post(
+        "/api/v1/feedback",
+        data={"customer_id": "3", "channel": "email", "text": "I was charged twice"},
+        files={"files": ("note.txt", b"extra context", "text/plain")},
+    )
+    submission_id = submit_response.json()["id"]
+
+    async with client.stream("GET", f"/api/v1/feedback/{submission_id}/stream") as stream_response:
+        [chunk async for chunk in stream_response.aiter_text()]
+
+    first_review = await client.post(f"/api/v1/feedback/{submission_id}/review", json={"type": "approve"})
+    assert first_review.status_code == 200
+    assert first_review.json()["status"] == "completed"
+
+    # stream_run built one fake agent, the first review built a second one.
+    assert len(fakes) == 2
+    review_fake = fakes[1]
+    assert review_fake.ainvoke_calls == 1
+
+    second_review = await client.post(f"/api/v1/feedback/{submission_id}/review", json={"type": "approve"})
+    assert second_review.status_code == 200
+    assert second_review.json()["status"] == "completed"
+
+    # guard must stop the second call before it ever builds/resumes a new agent
+    assert len(fakes) == 2
+    assert review_fake.ainvoke_calls == 1
+
+
+@pytest.mark.asyncio
+async def test_stream_twice_after_interrupt_does_not_rerun_agent(client, db_session, patch_agent):
+    fakes = patch_agent
+    await seed(db_session)
+
+    submit_response = await client.post(
+        "/api/v1/feedback",
+        data={"customer_id": "3", "channel": "email", "text": "I was charged twice"},
+        files={"files": ("note.txt", b"extra context", "text/plain")},
+    )
+    submission_id = submit_response.json()["id"]
+
+    async with client.stream("GET", f"/api/v1/feedback/{submission_id}/stream") as stream_response:
+        [chunk async for chunk in stream_response.aiter_text()]
+
+    async with client.stream("GET", f"/api/v1/feedback/{submission_id}/stream") as stream_response:
+        assert stream_response.status_code == 200
+        chunks = [chunk async for chunk in stream_response.aiter_text()]
+
+    assert any("awaiting_review" in chunk for chunk in chunks)
+    assert len(fakes) == 1
+    assert fakes[0].astream_calls == 1
