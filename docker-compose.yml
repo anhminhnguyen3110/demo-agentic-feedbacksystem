@@ -45,6 +45,14 @@ services:
       minio:
         condition: service_started
 
+  frontend:
+    build: ./frontend
+    ports:
+      - "5173:5173"
+    depends_on:
+      - backend
+
 volumes:
   postgres_data:
   minio_data:
+
