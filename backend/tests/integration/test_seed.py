@@ -16,3 +16,12 @@ async def test_seed_populates_customers_policies_guidelines(db_session):
     assert customer_count == 5
     assert policy_count == 5
     assert guideline_count == 5
+
+
+@pytest.mark.asyncio
+async def test_seed_is_idempotent(db_session):
+    await seed(db_session)
+    await seed(db_session)
+
+    customer_count = await db_session.scalar(sa.select(sa.func.count()).select_from(Customer))
+    assert customer_count == 5

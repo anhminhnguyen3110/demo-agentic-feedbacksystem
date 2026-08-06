@@ -1,3 +1,4 @@
+from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from src.modules.feedback.embeddings import embed_text
@@ -49,6 +50,10 @@ CS_GUIDELINES = [
 
 
 async def seed(session: AsyncSession) -> None:
+    existing_count = await session.scalar(select(func.count()).select_from(Customer))
+    if existing_count > 0:
+        return
+
     for customer_data in CUSTOMERS:
         customer = Customer(
             id=customer_data["id"],
