@@ -1,7 +1,7 @@
 from typing import Annotated
 
 from fastapi import APIRouter, Depends, File, Form, HTTPException, UploadFile
-from fastapi.responses import StreamingResponse
+from fastapi.responses import Response, StreamingResponse
 from pydantic import BaseModel
 
 from src.infrastructure.dependencies import AsyncSessionDep, CheckpointerDep
@@ -62,3 +62,20 @@ async def review_feedback(submission_id: int, payload: ReviewRequest, service: F
     if result is None:
         raise HTTPException(status_code=404, detail="not found")
     return result
+
+
+@router.get("/{submission_id}/attachments")
+async def list_attachments(submission_id: int, service: FeedbackServiceDep) -> list[dict]:
+    result = await service.list_attachments(submission_id)
+    if result is None:
+        raise HTTPException(status_code=404, detail="not found")
+    return result
+
+
+@router.get("/{submission_id}/attachments/{attachment_id}/content")
+async def get_attachment_content(submission_id: int, attachment_id: int, service: FeedbackServiceDep) -> Response:
+    result = await service.get_attachment_content(submission_id, attachment_id)
+    if result is None:
+        raise HTTPException(status_code=404, detail="not found")
+    content, mime_type = result
+    return Response(content=content, media_type=mime_type)

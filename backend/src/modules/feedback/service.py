@@ -112,3 +112,20 @@ class FeedbackService:
         if submission is None:
             return None
         return {"id": submission.id, "report": submission.report, "status": submission.status}
+
+    async def list_attachments(self, submission_id: int) -> list[dict] | None:
+        submission = await crud.get_feedback_submission(self.session, submission_id)
+        if submission is None:
+            return None
+        rows = await crud.get_attachments_for_submission(self.session, submission_id)
+        return [
+            {"id": row.id, "filename": row.filename, "mime_type": row.mime_type, "extracted_text": row.extracted_text}
+            for row in rows
+        ]
+
+    async def get_attachment_content(self, submission_id: int, attachment_id: int) -> tuple[bytes, str] | None:
+        rows = await crud.get_attachments_for_submission(self.session, submission_id)
+        row = next((r for r in rows if r.id == attachment_id), None)
+        if row is None:
+            return None
+        return storage.get_object(row.object_key), row.mime_type
