@@ -3,8 +3,6 @@ from langchain_core.language_models import BaseChatModel
 from langgraph.store.memory import InMemoryStore
 
 from src.modules.feedback.agent.orchestrator import (
-    ALWAYS_REVIEWED_TOOLS,
-    REVIEWED_TOOLS,
     WORKSPACE_ROOT,
     WRITE_PERMISSIONS,
     build_agent,
@@ -88,32 +86,57 @@ async def test_build_agent_wires_memory_skills_subagent_and_summarization(db_ses
     assert {"read_file", "write_file"} <= tools  # filesystem-backed memory
 
 
+def _hitl_middleware(agent):
+    """The actual HumanInTheLoopMiddleware instance bound into the compiled graph -
+    its `.interrupt_on` is the real gated-tool set the graph will honor at runtime,
+    not just a config dict that was passed in and might not have been wired through."""
+    node = agent.nodes["HumanInTheLoopMiddleware.after_model"]
+    for path in ("bound", "node", "runnable", "func", "__self__"):
+        node = getattr(node, path, node)
+    assert hasattr(node, "interrupt_on"), "could not locate the HITL middleware instance"
+    return node
+
+
 @pytest.mark.asyncio
 async def test_auto_mode_drops_the_domain_hitl_gate(db_session, tmp_checkpointer):
-    """Reviewed runs pause at the HITL node; auto-mode runs must not, so an unattended
-    batch reaches a terminal state in one pass."""
+    """Reviewed runs must gate both domain tools; auto-mode must drop exactly those
+    two and nothing else, so an unattended batch reaches a terminal state in one pass
+    without ever widening the shell gate."""
     reviewed, _, _ = build_agent(
         session=db_session, checkpointer=tmp_checkpointer, llm=_NoopLLM(), submission_id=1
     )
-    build_agent(
+    auto, _, _ = build_agent(
         session=db_session, checkpointer=tmp_checkpointer, llm=_NoopLLM(), submission_id=1, auto_mode=True
     )
 
-    assert "HumanInTheLoopMiddleware.after_model" in set(reviewed.get_graph().nodes)
-    # Auto-mode still keeps the middleware for the shell gate, but no domain tool is
-    # gated - asserted directly on the config below.
-    assert set(REVIEWED_TOOLS) == {"generate_report", "record_action"}
-    assert set(ALWAYS_REVIEWED_TOOLS) == {"execute"}
+    assert set(_hitl_middleware(reviewed).interrupt_on) == {"generate_report", "record_action", "execute"}
+    assert set(_hitl_middleware(auto).interrupt_on) == {"execute"}
 
 
 @pytest.mark.asyncio
 async def test_shell_tool_stays_gated_even_in_auto_mode(db_session, tmp_checkpointer):
     """deepagents exposes a shell `execute` tool and this agent reads untrusted customer
-    text, so the shell must never run unattended."""
+    text, so the shell must never run unattended - checked against the middleware's own
+    resolved config, not just the presence of the interrupt node in the graph (a node
+    with an empty interrupt_on would still show up)."""
     auto, _, _ = build_agent(
         session=db_session, checkpointer=tmp_checkpointer, llm=_NoopLLM(), submission_id=1, auto_mode=True
     )
-    assert "HumanInTheLoopMiddleware.after_model" in set(auto.get_graph().nodes)
+    assert "execute" in _hitl_middleware(auto).interrupt_on
+
+
+@pytest.mark.asyncio
+async def test_hitl_interrupt_sits_before_tool_execution(db_session, tmp_checkpointer):
+    """approve/reject must gate the write before it happens, not after. Checked on the
+    actual compiled graph edges rather than assumed from the deepagents docs."""
+    agent, _, _ = build_agent(
+        session=db_session, checkpointer=tmp_checkpointer, llm=_NoopLLM(), submission_id=1
+    )
+    edges = {(e.source, e.target) for e in agent.get_graph().edges}
+    assert ("model", "HumanInTheLoopMiddleware.after_model") in edges
+    assert ("HumanInTheLoopMiddleware.after_model", "tools") in edges
+    # and the tools node itself is not reachable from model without passing through it
+    assert ("model", "tools") not in edges
 
 
 def test_writes_are_confined_to_the_memory_namespace():

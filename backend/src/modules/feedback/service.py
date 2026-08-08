@@ -4,7 +4,7 @@ import logging
 import uuid
 
 from langfuse.decorators import langfuse_context, observe
-from sqlalchemy.ext.asyncio import AsyncSession
+from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 from src.infrastructure import storage
 from src.modules.feedback import attachments as attachments_mod
@@ -14,7 +14,37 @@ from src.modules.feedback.models import FeedbackSubmission
 
 logger = logging.getLogger(__name__)
 
-_IN_FLIGHT_RUNS: set[int] = set()
+# The agent run must outlive the SSE connection that started it: closing a browser tab,
+# navigating away, or a proxy idle-timeout all cancel the HTTP request's async generator,
+# and a run cancelled mid-tool-call leaves a dangling tool_call in the checkpoint that
+# deepagents' PatchToolCallsMiddleware then "cancels" and retries forever on every
+# reconnect - confirmed live, not theoretical (a browser navigating away mid-run got a
+# submission stuck retrying the same tool call indefinitely). So the run is a detached
+# asyncio.Task keyed by submission_id, and stream_run() is just one of possibly several
+# live SSE readers subscribed to its output via a fan-out queue; closing a connection
+# only drops that one subscriber. No replay-on-reconnect - a client that reconnects
+# mid-run sees events from that point on, same as it always could.
+_RUNNING_TASKS: dict[int, asyncio.Task] = {}
+_SUBSCRIBERS: dict[int, list[asyncio.Queue]] = {}
+
+
+def _subscribe(submission_id: int) -> asyncio.Queue:
+    queue: asyncio.Queue = asyncio.Queue()
+    _SUBSCRIBERS.setdefault(submission_id, []).append(queue)
+    return queue
+
+
+def _unsubscribe(submission_id: int, queue: asyncio.Queue) -> None:
+    subscribers = _SUBSCRIBERS.get(submission_id)
+    if subscribers and queue in subscribers:
+        subscribers.remove(queue)
+        if not subscribers:
+            del _SUBSCRIBERS[submission_id]
+
+
+def _broadcast(submission_id: int, event: str | None) -> None:
+    for queue in _SUBSCRIBERS.get(submission_id, []):
+        queue.put_nowait(event)
 
 
 class SubmissionConflictError(Exception):
@@ -48,11 +78,114 @@ def _submission_to_dict(submission: FeedbackSubmission) -> dict:
     }
 
 
+async def _execute_agent_run(
+    submission_id: int,
+    checkpointer,
+    store,
+    session_factory: async_sessionmaker[AsyncSession],
+) -> None:
+    """Runs to a terminal state (awaiting_review / completed / failed) regardless of
+    whether any SSE client is still listening. Owns its own DB session, independent of
+    whatever request happened to start it - see the module docstring above."""
+    async with session_factory() as session:
+        submission = await crud.get_feedback_submission(session, submission_id)
+        if submission is None:  # deleted out from under us; nothing to do
+            _broadcast(submission_id, None)
+            return
+        try:
+            if submission.status == "queued":
+                submission.status = "processing"
+                await session.commit()
+
+            rows = await crud.get_attachments_for_submission(session, submission_id)
+            content_blocks = [{"type": "text", "text": submission.text}]
+            for row in rows:
+                if row.mime_type in ("image/png", "image/jpeg"):
+                    raw = await asyncio.to_thread(storage.get_object, row.object_key)
+                    content_blocks.append(attachments_mod.build_image_content_block(row.mime_type, raw))
+                elif row.extracted_text:
+                    content_blocks.append({"type": "text", "text": row.extracted_text})
+
+            agent, captured_reports, captured_classifications = build_agent(
+                session=session,
+                checkpointer=checkpointer,
+                customer_id=submission.customer_id,
+                submission_id=submission_id,
+                auto_mode=submission.auto_mode,
+                store=store,
+            )
+            config = {"configurable": {"thread_id": str(submission_id)}}
+
+            try:
+                async for chunk in agent.astream(
+                    {"messages": [{"role": "user", "content": content_blocks}]},
+                    config=config,
+                    stream_mode=["messages", "updates"],
+                    version="v2",
+                ):
+                    # version="v2" with a list stream_mode yields dicts
+                    # ({"type", "ns", "data"[, "interrupts"]}), not (mode, data) tuples -
+                    # confirmed against a live run; the installed langgraph source's
+                    # tuple-yielding branch is only taken pre-v2.
+                    mode, data = chunk["type"], chunk["data"]
+                    if mode == "updates" and "__interrupt__" in data:
+                        submission.status = "awaiting_review"
+                        submission.classification = (
+                            captured_classifications[-1] if captured_classifications else None
+                        )
+                        await session.commit()
+                        _broadcast(submission_id, "event: interrupt\ndata: {}\n\n")
+                        return
+                    _broadcast(submission_id, f"event: {mode}\ndata: {_to_json(data)}\n\n")
+            except Exception:
+                logger.exception("agent run failed for submission %s", submission_id)
+                submission.status = "failed"
+                await session.commit()
+                _broadcast(
+                    submission_id, f"event: error\ndata: {_to_json({'error': 'agent run failed, see server logs'})}\n\n"
+                )
+                return
+
+            # A retry-exhausted tool call inside the agent run (record_action, the
+            # retrieval tools) rolls back this session on failure, which expires every
+            # attribute on `submission`. Every branch below only WRITES to it (safe on an
+            # expired instance) or reads through update_feedback_submission's explicit
+            # refresh - never re-reads `submission.*` directly. Keep it that way, or a
+            # stray read here raises MissingGreenlet on a real async engine.
+            if captured_reports:
+                await crud.update_feedback_submission(
+                    session,
+                    submission,
+                    classification=captured_classifications[-1] if captured_classifications else None,
+                    report=captured_reports[-1],
+                    status="completed",
+                )
+                _broadcast(submission_id, f"event: done\ndata: {json.dumps(captured_reports[-1])}\n\n")
+            else:
+                logger.warning("agent finished without producing a report for submission %s", submission_id)
+                submission.status = "failed"
+                await session.commit()
+                _broadcast(
+                    submission_id,
+                    f"event: error\ndata: {_to_json({'error': 'agent finished without producing a report'})}\n\n",
+                )
+        finally:
+            _RUNNING_TASKS.pop(submission_id, None)
+            _broadcast(submission_id, None)  # sentinel: tells every subscriber to stop waiting
+
+
 class FeedbackService:
-    def __init__(self, session: AsyncSession, checkpointer, store=None) -> None:
+    def __init__(
+        self,
+        session: AsyncSession,
+        checkpointer,
+        store=None,
+        session_factory: async_sessionmaker[AsyncSession] | None = None,
+    ) -> None:
         self.session = session
         self.checkpointer = checkpointer
         self.store = store
+        self.session_factory = session_factory
 
     async def create(
         self,
@@ -86,83 +219,29 @@ class FeedbackService:
             yield f"event: status\ndata: {json.dumps({'status': submission.status})}\n\n"
             return
 
-        # A reconnect while status is still "processing" (browser retry, duplicate tab,
-        # manual reload) would otherwise start a second concurrent agent.astream() against
-        # the same checkpoint thread. Guard in-process against that; a real multi-worker
-        # deployment would need a DB-level lock instead of this in-memory set.
-        if submission_id in _IN_FLIGHT_RUNS:
-            yield f"event: status\ndata: {json.dumps({'status': submission.status})}\n\n"
-            return
-        _IN_FLIGHT_RUNS.add(submission_id)
-
-        try:
-            if submission.status == "queued":
-                submission.status = "processing"
-                await self.session.commit()
-
-            rows = await crud.get_attachments_for_submission(self.session, submission_id)
-            content_blocks = [{"type": "text", "text": submission.text}]
-            for row in rows:
-                if row.mime_type in ("image/png", "image/jpeg"):
-                    raw = await asyncio.to_thread(storage.get_object, row.object_key)
-                    content_blocks.append(attachments_mod.build_image_content_block(row.mime_type, raw))
-                elif row.extracted_text:
-                    content_blocks.append({"type": "text", "text": row.extracted_text})
-
-            agent, captured_reports, captured_classifications = build_agent(
-                session=self.session,
-                checkpointer=self.checkpointer,
-                customer_id=submission.customer_id,
-                submission_id=submission_id,
-                auto_mode=submission.auto_mode,
-                store=self.store,
+        # Spawn the run as a detached task on first subscriber; a reconnect (browser
+        # retry, duplicate tab, manual reload) while one is already in flight just
+        # attaches another subscriber instead of starting a second agent.astream()
+        # against the same checkpoint thread. See _execute_agent_run's docstring for why
+        # this can't just be inline work in this generator. A real multi-worker
+        # deployment would need this tracked in the DB/a shared queue, not an in-process
+        # dict - only one worker process would ever see a given submission's task.
+        existing = _RUNNING_TASKS.get(submission_id)
+        if existing is None or existing.done():
+            assert self.session_factory is not None, "FeedbackService needs a session_factory to run agents"
+            _RUNNING_TASKS[submission_id] = asyncio.create_task(
+                _execute_agent_run(submission_id, self.checkpointer, self.store, self.session_factory)
             )
-            config = {"configurable": {"thread_id": str(submission_id)}}
 
-            try:
-                async for chunk in agent.astream(
-                    {"messages": [{"role": "user", "content": content_blocks}]},
-                    config=config,
-                    stream_mode=["messages", "updates"],
-                    version="v2",
-                ):
-                    # version="v2" with a list stream_mode yields dicts
-                    # ({"type", "ns", "data"[, "interrupts"]}), not (mode, data) tuples -
-                    # confirmed against a live run; the installed langgraph source's
-                    # tuple-yielding branch is only taken pre-v2.
-                    mode, data = chunk["type"], chunk["data"]
-                    if mode == "updates" and "__interrupt__" in data:
-                        submission.status = "awaiting_review"
-                        submission.classification = (
-                            captured_classifications[-1] if captured_classifications else None
-                        )
-                        await self.session.commit()
-                        yield "event: interrupt\ndata: {}\n\n"
-                        return
-                    yield f"event: {mode}\ndata: {_to_json(data)}\n\n"
-            except Exception:
-                logger.exception("agent run failed for submission %s", submission_id)
-                submission.status = "failed"
-                await self.session.commit()
-                yield f"event: error\ndata: {_to_json({'error': 'agent run failed, see server logs'})}\n\n"
-                return
-
-            if captured_reports:
-                await crud.update_feedback_submission(
-                    self.session,
-                    submission,
-                    classification=captured_classifications[-1] if captured_classifications else None,
-                    report=captured_reports[-1],
-                    status="completed",
-                )
-                yield f"event: done\ndata: {json.dumps(captured_reports[-1])}\n\n"
-            else:
-                logger.warning("agent finished without producing a report for submission %s", submission_id)
-                submission.status = "failed"
-                await self.session.commit()
-                yield f"event: error\ndata: {_to_json({'error': 'agent finished without producing a report'})}\n\n"
+        queue = _subscribe(submission_id)
+        try:
+            while True:
+                event = await queue.get()
+                if event is None:  # sentinel: the run reached a terminal state
+                    return
+                yield event
         finally:
-            _IN_FLIGHT_RUNS.discard(submission_id)
+            _unsubscribe(submission_id, queue)
 
     @observe()
     async def review(self, submission_id: int, decision: dict) -> dict | None:
@@ -180,9 +259,10 @@ class FeedbackService:
         # run may call session.rollback(), which expires every attribute on `submission`
         # (independent of expire_on_commit) - reading it back afterward without an
         # explicit refresh would raise MissingGreenlet on a real async engine. Reading
-        # via the submission_id parameter and this snapshot instead of `submission.*`
+        # via the submission_id parameter and these snapshots instead of `submission.*`
         # after the agent call sidesteps that entirely.
         existing_report = submission.report
+        existing_classification = submission.classification
 
         from langgraph.types import Command
 
@@ -197,28 +277,46 @@ class FeedbackService:
         )
         config = {"configurable": {"thread_id": str(submission_id)}}
         try:
-            await agent.ainvoke(Command(resume={"decisions": [decision]}), config=config, version="v2")
+            result = await agent.ainvoke(Command(resume={"decisions": [decision]}), config=config, version="v2")
         except Exception:
             logger.exception("review resume failed for submission %s", submission_id)
             submission.status = "failed"
             await self.session.commit()
             return {"id": submission_id, "status": "failed", "report": existing_report}
 
-        if captured_reports:
+        # generate_report and record_action are BOTH gated: approving the report resumes
+        # the graph, which then calls record_action - which pauses again for its own
+        # approval. Each review() call builds a fresh agent, i.e. a fresh, empty
+        # captured_reports/captured_classifications closure (same reason known_classification
+        # exists above) - so the report captured on THIS resume must be persisted the
+        # instant it exists, not only once the chain reaches an end node, or the next
+        # resume's fresh closure has no way to see it. Confirmed live: the second
+        # approval executed record_action correctly (a real row landed in agent_actions)
+        # but the endpoint still reported "failed", because captured_reports was empty on
+        # that resume and the report from the first resume had never been saved.
+        report = captured_reports[-1] if captured_reports else existing_report
+        classification = captured_classifications[-1] if captured_classifications else existing_classification
+        submission.report = report
+        submission.classification = classification
+
+        # `ainvoke(..., version="v2")` returns a GraphOutput; `.interrupts` is non-empty
+        # exactly when the graph paused again rather than reaching an end node. Without
+        # this check, a second interrupt was silently treated as "completed".
+        if result.interrupts:
+            submission.status = "awaiting_review"
+            await self.session.commit()
+            return {"id": submission_id, "status": "awaiting_review", "report": report}
+
+        if report is not None:
             status = "rejected" if decision.get("type") == "reject" else "completed"
-            updated = await crud.update_feedback_submission(
-                self.session,
-                submission,
-                classification=captured_classifications[-1] if captured_classifications else None,
-                report=captured_reports[-1],
-                status=status,
-            )
-            return {"id": updated.id, "status": updated.status, "report": updated.report}
+            submission.status = status
+            await self.session.commit()
+            return {"id": submission_id, "status": status, "report": report}
 
         if decision.get("type") == "reject":
             status = "rejected"
         else:
-            logger.warning("review produced no report for a non-reject decision on submission %s", submission_id)
+            logger.warning("review resumed with no report and no pending interrupt for submission %s", submission_id)
             status = "failed"
         submission.status = status
         await self.session.commit()

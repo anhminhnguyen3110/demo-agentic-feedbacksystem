@@ -22,8 +22,10 @@ def upgrade() -> None:
         sa.Column("policy_reference", sa.Text, nullable=True),
         sa.Column("created_at", sa.DateTime, server_default=sa.text("now()"), nullable=False),
     )
+    op.create_index("ix_agent_actions_submission_id", "agent_actions", ["submission_id"])
 
 
 def downgrade() -> None:
+    op.drop_index("ix_agent_actions_submission_id", table_name="agent_actions")
     op.drop_table("agent_actions")
     op.drop_column("feedback_submissions", "auto_mode")

@@ -1,4 +1,7 @@
+import asyncio
+
 import pytest
+from langgraph.pregel.main import GraphOutput
 
 from src.modules.feedback.seed_data import seed
 
@@ -30,7 +33,7 @@ class _FakeAgent:
                 "needs_human_review": False,
             }
         )
-        return {"messages": []}
+        return GraphOutput(value={"messages": []}, interrupts=())
 
 
 class _FailingAgent:
@@ -248,9 +251,12 @@ async def test_stream_twice_after_interrupt_does_not_rerun_agent(client, db_sess
 async def test_stream_reconnect_while_in_flight_does_not_rerun_agent(client, db_session, patch_agent):
     """A reload/duplicate-tab reconnect while status is still "processing" (not yet
     awaiting_review) must not start a second concurrent agent run against the same
-    checkpoint thread - this was reproduced live against a real LLM run. Simulate the
-    "already running" state directly (`_IN_FLIGHT_RUNS`) rather than racing two real
-    requests against the single shared test DB session, which deadlocks."""
+    checkpoint thread - this was reproduced live against a real LLM run (a browser
+    navigating away and back got a submission stuck in a tool-call retry loop). The
+    fix: the agent run is a detached asyncio.Task (service._RUNNING_TASKS) that a
+    reconnect attaches to as an extra subscriber rather than restarting - simulate an
+    already-running task directly and confirm build_agent is never reached by the
+    reconnecting stream_run() call, and that it still receives that task's output."""
     fakes = patch_agent
     await seed(db_session)
 
@@ -262,14 +268,22 @@ async def test_stream_reconnect_while_in_flight_does_not_rerun_agent(client, db_
 
     from src.modules.feedback import service as service_module
 
-    service_module._IN_FLIGHT_RUNS.add(submission_id)
+    async def _fake_already_running_task():
+        # Long enough that stream_run's "is a task already running" check (below) sees
+        # this task mid-flight rather than already .done() - a real agent run takes
+        # seconds to minutes, so this is nowhere close to a realistic race.
+        await asyncio.sleep(0.2)
+        service_module._broadcast(submission_id, "event: updates\ndata: {}\n\n")
+        service_module._broadcast(submission_id, None)
+
+    service_module._RUNNING_TASKS[submission_id] = asyncio.create_task(_fake_already_running_task())
     try:
         async with client.stream("GET", f"/api/v1/feedback/{submission_id}/stream") as stream_response:
             chunks = [chunk async for chunk in stream_response.aiter_text()]
     finally:
-        service_module._IN_FLIGHT_RUNS.discard(submission_id)
+        service_module._RUNNING_TASKS.pop(submission_id, None)
 
-    assert any('"queued"' in chunk for chunk in chunks)
+    assert any("event: updates" in chunk for chunk in chunks)
     assert len(fakes) == 0  # build_agent must never be reached while already in flight
 
 

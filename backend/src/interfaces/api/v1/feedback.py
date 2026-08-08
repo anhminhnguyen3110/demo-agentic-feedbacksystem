@@ -3,7 +3,12 @@ from typing import Annotated
 from fastapi import APIRouter, Depends, File, Form, HTTPException, UploadFile
 from fastapi.responses import Response, StreamingResponse
 
-from src.infrastructure.dependencies import AsyncSessionDep, CheckpointerDep, StoreDep
+from src.infrastructure.dependencies import (
+    AsyncSessionDep,
+    CheckpointerDep,
+    SessionFactoryDep,
+    StoreDep,
+)
 from src.modules.feedback.attachments import validate_mime_type
 from src.modules.feedback.schemas import (
     AgentActionResponse,
@@ -22,9 +27,12 @@ MAX_UPLOAD_BYTES = 10 * 1024 * 1024  # 10 MB
 
 
 def get_feedback_service(
-    session: AsyncSessionDep, checkpointer: CheckpointerDep, store: StoreDep
+    session: AsyncSessionDep,
+    checkpointer: CheckpointerDep,
+    store: StoreDep,
+    session_factory: SessionFactoryDep,
 ) -> FeedbackService:
-    return FeedbackService(session, checkpointer, store)
+    return FeedbackService(session, checkpointer, store, session_factory)
 
 
 FeedbackServiceDep = Annotated[FeedbackService, Depends(get_feedback_service)]
