@@ -1,11 +1,47 @@
 # Agentic Customer Feedback System
 
-An end-to-end AI Agent system for processing customer feedback, featuring automated classification, tool-assisted context gathering (RAG via pgvector), Human-In-The-Loop (HITL) review flow, and real-time SSE streaming.
+**Submitted by**: minha · **Date**: 2026-08-09
+
+An end-to-end AI Agent system for processing customer feedback: automated classification,
+tool-assisted context gathering (RAG via pgvector), a real human-in-the-loop pause on the
+consequential tools, a DB write tool for committing the decision, and real-time SSE streaming.
+
+## AI assistance disclosure
+
+Built with Claude Code (Anthropic) as a pair-programming agent: architecture and diffs were
+reviewed and directed by me, and Claude wrote/edited code, tests, and docs under that direction,
+including finding and fixing real bugs (e.g. an agent run that died on client disconnect, a
+foreign-key constraint that 500'd on the assessment's own missing-customer-record scenario) via
+live verification against the running stack rather than static review alone.
 
 ## Documentation
 
 - **System Architecture & Data Model**: [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md)
 - **Technical Design & Assessment Write-up**: [docs/DESIGN_WRITEUP.md](docs/DESIGN_WRITEUP.md)
+
+## Agent capabilities
+
+| Capability | Where |
+|---|---|
+| Retrieval (RAG) | `get_cs_guidelines` / `get_policy` — pgvector cosine search over seeded guidelines and policies |
+| Customer lookup | `get_customer_profile` — bound server-side to the submission's customer, never LLM-supplied |
+| Write tool | `record_action` — commits refund / escalation / follow-up / log-only to `agent_actions` |
+| Human-in-the-loop | `HumanInTheLoopMiddleware` gates `generate_report` and `record_action` (approve / edit / reject), resumed from a Postgres checkpoint |
+| Auto mode | `auto_mode=true` on submit drops those gates for unattended batch triage |
+| Memory | `agent_workspace/AGENTS.md` always-loaded; `/memories/` routed to a durable LangGraph `AsyncPostgresStore` for cross-thread learnings |
+| Skills | `agent_workspace/skills/cs-triage/SKILL.md` — progressive disclosure of the full triage procedure |
+| Context engineering | summarization middleware (history offloading) + a `policy-researcher` subagent for context isolation |
+| Guardrails | shell `execute` stays human-gated even in auto mode; filesystem writes confined to `/memories/` |
+
+## Demo video
+
+```bash
+cd backend && uv run python ../e2e/record_demo.py
+```
+
+Drives the real stack in a real browser, records the session, and writes a fixed-length
+`e2e/output/demo.mp4` (ffmpeg comes from the `imageio-ffmpeg` wheel — nothing is installed
+system-wide).
 
 ---
 

@@ -38,7 +38,7 @@ async def test_create_and_get_feedback_submission(db_session):
 
     assert fetched is not None
     assert fetched.text == "test"
-    assert fetched.status == "processing"
+    assert fetched.status == "queued"
 
 
 @pytest.mark.asyncio

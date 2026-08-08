@@ -1,56 +1,66 @@
-# Agentic Customer Feedback System - System Design & Architecture Write-up
+# Design write-up
 
-## 1. System Architecture & Component Interaction
+## Why the agent is structured this way
 
-The system follows a microservice-ready, decoupled architecture designed for high availability, auditability, and streaming user interaction.
+**One agent, a fixed tool order, one subagent.** The triage task has a known shape:
+classify, then gather three independent pieces of context, then draft a report, then
+commit an action. That is a pipeline, not an open-ended research problem, so the
+system prompt states the order explicitly rather than letting a ReAct loop rediscover
+it each run. It keeps runs cheap and repeatable, and it makes a wrong run easy to read:
+the trace shows which step produced the bad value.
 
-```
-+----------------+      HTTP / SSE     +-------------------+
-|  React Frontend | <----------------> |  FastAPI Backend  |
-+----------------+                     +-------------------+
-                                         |         |       |
-                 +-----------------------+         |       +----------------------+
-                 |                                 v                              |
-                 v                          +--------------+                      v
-        +-----------------+                 |  PostgreSQL  |              +---------------+
-        |  MinIO Object   |                 |  + pgvector  |              | NVIDIA NIM /  |
-        |     Storage     |                 +--------------+              |  Langfuse v2  |
-        +-----------------+                        ^                      +---------------+
-                                                   |
-                                       +-----------------------+
-                                       |  LangGraph Checkpoint |
-                                       +-----------------------+
-```
+It is still a real agent, not a chain — the model chooses arguments, can skip a lookup
+that returned `found=false`, and decides which action to commit. The one place open-ended
+reasoning genuinely helps is "which policy applies here", so that is delegated to a
+`policy-researcher` subagent whose intermediate reasoning stays out of the main context.
 
-### Core Flow
-1. **Intake**: Customer feedback (text + multipart file attachments such as PDFs or images) is posted via `POST /api/v1/feedback`. Files are securely saved to MinIO object storage, and extracted text/multimodal content blocks are prepared for downstream LLM reasoning.
-2. **Classification**: The orchestrator agent executes `classify_feedback` tool to determine category (e.g., `Billing`, `Technical`, `Feature Request`, `Product Defect`) and urgency level (`low`, `medium`, `high`, `critical`).
-3. **Context Gathering (RAG & Tools)**: Based on classification:
-   - `get_customer_profile`: Fetches customer metadata, order history, and account tier.
-   - `get_cs_guidelines`: Performs vector similarity search (pgvector cosine distance) on customer service SOPs.
-   - `get_policy`: Queries vector embeddings for relevant company policies and refund/replacement rules.
-4. **Draft Generation & HITL Interrupt**: The agent generates a structured summary report containing problem diagnosis, recommended action, and policy references. The agent hits the `interrupt_on` middleware boundary, saving its state into PostgreSQL checkpointer and notifying the client via Server-Sent Events (SSE).
-5. **Human-In-The-Loop (HITL) Action**: Customer service personnel review the draft via the UI and choose `Approve`, `Edit`, or `Reject`. Resuming via `POST /api/v1/feedback/{id}/review` passes the human decision back into the checkpointed graph thread to conclude or edit the report.
+**Grounding is enforced by shape, not by asking nicely.** Retrieval tools return
+`{"found": false}` rather than an empty string, so a gap is a value the model has to
+report rather than an absence it can paper over. The prompt tells it to state gaps; the
+tool contract makes doing otherwise visible in the trace.
 
----
+**Human-in-the-loop is a real interrupt, not a status flag.** `generate_report` and
+`record_action` are gated by `HumanInTheLoopMiddleware`. The graph pauses mid-run,
+state is checkpointed to Postgres, and the officer's approve/edit/reject resumes the
+same run. Nothing reaches the system of record before that. Auto-mode drops those
+two gates for unattended batch triage — but not the shell gate (below).
 
-## 2. Agent Tool Design & Prompt Orchestration
+**The confidence rule lives in code.** "Confidence below 0.6 forces review" is enforced
+in `generate_report` against the classifier's own score, not left to the model. An earlier
+version only stated it in the prompt; a live run returned `confidence: 4.0`, which is why
+the schema now bounds it to `[0, 1]`.
 
-- **Autonomous Tool-Calling**: The agent uses function calling schemas rather than monolithic single-prompt instructions. Each tool is self-contained with explicit type hints and pydantic schema validation.
-- **Dynamic Context Injection**: Guidelines and policies are retrieved dynamically via vector search (`pgvector`), ensuring prompt context remains concise and within optimal context window limits.
+## What would change for production
 
----
+- **Reliability.** The status guard is check-then-act with an in-process lock; a
+  multi-worker deployment needs `SELECT ... FOR UPDATE` or an advisory lock. A client
+  disconnect mid-run currently orphans the run — real deployments should decouple the
+  agent run from the HTTP request (queue + worker) and let the browser subscribe to
+  progress rather than drive it.
+- **Cost and latency.** Each run is several sequential LLM calls at ~20s each. The three
+  retrieval tools are independent and should be issued in one turn; classification is a
+  cheap-model job while the report needs the stronger one. Cache embeddings and policy
+  lookups by category.
+- **Evaluation.** There is no eval harness. The right one is a labelled set scored on
+  classification accuracy, whether every report claim traces to a retrieved record, and
+  the false-negative rate on `needs_human_review` — that last one is the number that
+  matters, because it measures how often a bad call reached a customer unreviewed.
+- **Security.** deepagents ships a shell `execute` tool and this agent reads untrusted
+  customer text, so `execute` stays human-gated even in auto-mode and writes are confined
+  to `/memories/`. Production would drop the tool entirely and add rate limiting and
+  authentication, which are out of scope here.
 
-## 3. Error Handling & Edge Cases
+## What was deliberately left out
 
-- **Ambiguous Classification**: When feedback spans multiple categories or context is vague, `classify_feedback` flags uncertainty and elevates urgency to `high` for human inspection.
-- **Missing Customer/Order Data**: Tools return structured fallback schemas (e.g., `CustomerNotFoundResult`) rather than throwing unhandled exceptions, enabling the agent to degrade gracefully and request human intervention.
-- **Tool / Network Failures**: Retries with exponential backoff are applied to external LLM & MinIO operations.
-- **Idempotency**: API endpoints utilize strict status transitions (`processing` -> `awaiting_review` -> `completed`/`rejected`) preventing double-execution or race conditions on review submissions.
-
----
-
-## 4. Observability & State Persistence
-
-- **Langfuse v2 Tracing**: Wrapped around every agent step, tool call, and LLM inference. Provides full trace transparency, token counting, and latency metrics across the pipeline.
-- **Postgres State Checkpoint**: Uses PostgreSQL as a thread checkpointer (`PostgresSaver`), storing conversation state and execution graphs natively. Interrupted states survive container restarts and stream disconnects.
+- **Auth, rate limiting, deployment infra** — explicitly out of scope in the brief.
+- **A multi-agent fan-out.** One classifier agent plus one researcher subagent is enough
+  for this task; more agents would add latency and failure modes without improving the
+  report.
+- **An eval harness** (bonus). Named above as the first thing to build next, but a
+  meaningful one needs a labelled set that does not exist yet, and a fake one would
+  measure nothing.
+- **Multi-turn clarification** (bonus). The ambiguous-input path instead produces a
+  low-confidence report flagged for human review, which is the same outcome one step
+  earlier and does not require holding a conversation open.
+- **Streaming the agent's token-level reasoning to the UI.** The trace shows tool steps;
+  full reasoning goes to Langfuse rather than the officer's screen.

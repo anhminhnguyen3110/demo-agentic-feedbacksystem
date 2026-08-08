@@ -1,6 +1,8 @@
 import { useEffect, useState } from "react"
 
-export type StreamState = "idle" | "streaming" | "awaiting_review" | "done" | "error"
+export type StreamState = "idle" | "streaming" | "awaiting_review" | "completed" | "failed" | "rejected" | "error"
+
+const KNOWN_STATUSES: StreamState[] = ["awaiting_review", "completed", "failed", "rejected"]
 
 export function useFeedbackStream(submissionId: number | null) {
   const [state, setState] = useState<StreamState>("idle")
@@ -18,14 +20,14 @@ export function useFeedbackStream(submissionId: number | null) {
     source.addEventListener("status", (e) => {
       try {
         const data = JSON.parse(e.data) as { status: string }
-        setState(data.status === "awaiting_review" ? "awaiting_review" : "done")
+        setState(KNOWN_STATUSES.includes(data.status as StreamState) ? (data.status as StreamState) : "error")
       } catch {
         setState("error")
       }
     })
     source.addEventListener("done", (e) => {
       setEvents((prev) => [...prev, e.data])
-      setState("done")
+      setState("completed")
     })
     // The server sends named "error" events on real failures (MessageEvent, has `data`);
     // the browser also dispatches a plain "error" event on transient connection drops that

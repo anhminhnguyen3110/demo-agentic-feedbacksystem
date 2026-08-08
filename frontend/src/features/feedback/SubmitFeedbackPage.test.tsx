@@ -26,7 +26,7 @@ describe("SubmitFeedbackPage", () => {
     )
 
     await user.type(screen.getByLabelText(/feedback text/i), "my order never arrived")
-    await user.click(screen.getByRole("button", { name: /submit/i }))
+    await user.click(screen.getByRole("button", { name: /run the agent/i }))
 
     await waitFor(() => expect(submitFeedback).toHaveBeenCalledTimes(1))
     const [formData] = vi.mocked(submitFeedback).mock.calls[0]
@@ -44,8 +44,28 @@ describe("SubmitFeedbackPage", () => {
     )
 
     await user.type(screen.getByLabelText(/feedback text/i), "test")
-    await user.click(screen.getByRole("button", { name: /submit/i }))
+    await user.click(screen.getByRole("button", { name: /run the agent/i }))
 
     expect(await screen.findByText(/unsupported file type/i)).toBeInTheDocument()
+  })
+
+  it("prefills the form when a sample run is clicked", async () => {
+    vi.mocked(submitFeedback).mockResolvedValue({ id: 7, status: "queued" })
+    const user = userEvent.setup()
+
+    render(
+      <MemoryRouter initialEntries={["/"]}>
+        <SubmitFeedbackPage />
+      </MemoryRouter>,
+    )
+
+    await user.click(screen.getByRole("button", { name: /churn risk/i }))
+    await user.click(screen.getByRole("button", { name: /run the agent/i }))
+
+    await waitFor(() => expect(submitFeedback).toHaveBeenCalledTimes(1))
+    const [formData] = vi.mocked(submitFeedback).mock.calls[0]
+    expect(formData.get("customer_id")).toBe("1")
+    expect(formData.get("channel")).toBe("email")
+    expect(String(formData.get("text"))).toMatch(/renewal is coming up/i)
   })
 })

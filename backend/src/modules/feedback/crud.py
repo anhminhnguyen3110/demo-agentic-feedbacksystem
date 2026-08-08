@@ -3,6 +3,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import selectinload
 
 from src.modules.feedback.models import (
+    AgentAction,
     Attachment,
     CsGuideline,
     Customer,
@@ -37,13 +38,25 @@ async def search_cs_guidelines(
 
 
 async def create_feedback_submission(
-    session: AsyncSession, customer_id: int | None, channel: str, text: str
+    session: AsyncSession, customer_id: int | None, channel: str, text: str, auto_mode: bool = False
 ) -> FeedbackSubmission:
-    submission = FeedbackSubmission(customer_id=customer_id, channel=channel, text=text, status="processing")
+    submission = FeedbackSubmission(
+        customer_id=customer_id, channel=channel, text=text, status="queued", auto_mode=auto_mode
+    )
     session.add(submission)
     await session.commit()
     await session.refresh(submission)
     return submission
+
+
+async def list_feedback_submissions(session: AsyncSession, limit: int = 200) -> list[FeedbackSubmission]:
+    result = await session.scalars(
+        select(FeedbackSubmission)
+        .options(selectinload(FeedbackSubmission.customer))
+        .order_by(FeedbackSubmission.id.desc())
+        .limit(limit)
+    )
+    return list(result.all())
 
 
 async def update_feedback_submission(
@@ -62,7 +75,11 @@ async def update_feedback_submission(
 
 
 async def get_feedback_submission(session: AsyncSession, submission_id: int) -> FeedbackSubmission | None:
-    result = await session.execute(select(FeedbackSubmission).where(FeedbackSubmission.id == submission_id))
+    result = await session.execute(
+        select(FeedbackSubmission)
+        .options(selectinload(FeedbackSubmission.customer))
+        .where(FeedbackSubmission.id == submission_id)
+    )
     return result.scalar_one_or_none()
 
 
@@ -81,6 +98,32 @@ async def create_attachment(
 async def get_attachments_for_submission(session: AsyncSession, submission_id: int) -> list[Attachment]:
     result = await session.scalars(
         select(Attachment).where(Attachment.submission_id == submission_id).order_by(Attachment.id)
+    )
+    return list(result.all())
+
+
+async def create_agent_action(
+    session: AsyncSession,
+    submission_id: int,
+    action_type: str,
+    detail: str,
+    policy_reference: str | None,
+) -> AgentAction:
+    action = AgentAction(
+        submission_id=submission_id,
+        action_type=action_type,
+        detail=detail,
+        policy_reference=policy_reference,
+    )
+    session.add(action)
+    await session.commit()
+    await session.refresh(action)
+    return action
+
+
+async def get_agent_actions(session: AsyncSession, submission_id: int) -> list[AgentAction]:
+    result = await session.scalars(
+        select(AgentAction).where(AgentAction.submission_id == submission_id).order_by(AgentAction.id)
     )
     return list(result.all())
 

@@ -1,5 +1,6 @@
 import pytest
 
+from src.modules.feedback import crud
 from src.modules.feedback.agent.tools import build_tools
 from src.modules.feedback.seed_data import seed
 
@@ -36,6 +37,51 @@ async def test_get_customer_profile_tool_with_no_customer_id_bound(db_session):
     result = await tool.ainvoke({})
 
     assert result == {"found": False}
+
+
+@pytest.mark.asyncio
+async def test_record_action_tool_persists_to_the_database(db_session):
+    """The write tool must actually land a row - this is the only agent tool with a
+    side effect outside its own report, which is why it is HITL-gated."""
+    await seed(db_session)
+    submission = await crud.create_feedback_submission(
+        db_session, customer_id=3, channel="email", text="billed twice"
+    )
+    tools, _, _ = build_tools(
+        session=db_session, classifier_llm=_UnusedLLM(), submission_id=submission.id
+    )
+    tool = next(t for t in tools if t.name == "record_action")
+
+    result = await tool.ainvoke(
+        {
+            "action_type": "issue_refund",
+            "detail": "Refund the duplicate March charge.",
+            "policy_reference": "Billing Dispute Policy",
+        }
+    )
+
+    assert result["recorded"] is True
+    rows = await crud.get_agent_actions(db_session, submission.id)
+    assert len(rows) == 1
+    assert rows[0].action_type == "issue_refund"
+    assert rows[0].policy_reference == "Billing Dispute Policy"
+
+
+@pytest.mark.asyncio
+async def test_record_action_tool_rejects_unknown_action_type(db_session):
+    await seed(db_session)
+    submission = await crud.create_feedback_submission(
+        db_session, customer_id=3, channel="email", text="billed twice"
+    )
+    tools, _, _ = build_tools(
+        session=db_session, classifier_llm=_UnusedLLM(), submission_id=submission.id
+    )
+    tool = next(t for t in tools if t.name == "record_action")
+
+    result = await tool.ainvoke({"action_type": "wire_money_offshore", "detail": "nope"})
+
+    assert result["recorded"] is False
+    assert await crud.get_agent_actions(db_session, submission.id) == []
 
 
 @pytest.mark.asyncio

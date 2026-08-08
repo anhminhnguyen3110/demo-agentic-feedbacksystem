@@ -12,7 +12,7 @@ class Settings(BaseSettings):
 
     nvidia_api_key: str = ""
     nvidia_base_url: str = "https://integrate.api.nvidia.com/v1"
-    nvidia_model: str = "z-ai/glm-5.2"
+    nvidia_model: str = "deepseek-ai/deepseek-v4-flash-0731"
 
     langfuse_public_key: str = ""
     langfuse_secret_key: str = ""

@@ -3,10 +3,18 @@ from typing import Annotated
 from fastapi import APIRouter, Depends, File, Form, HTTPException, UploadFile
 from fastapi.responses import Response, StreamingResponse
 
-from src.infrastructure.dependencies import AsyncSessionDep, CheckpointerDep
+from src.infrastructure.dependencies import (
+    AsyncSessionDep,
+    CheckpointerDep,
+    SessionFactoryDep,
+    StoreDep,
+)
 from src.modules.feedback.attachments import validate_mime_type
 from src.modules.feedback.schemas import (
+    AgentActionResponse,
     AttachmentResponse,
+    BatchRunRequest,
+    BatchRunResponse,
     FeedbackDetailResponse,
     FeedbackSubmitResponse,
     ReviewRequest,
@@ -18,8 +26,13 @@ router = APIRouter(prefix="/feedback", tags=["feedback"])
 MAX_UPLOAD_BYTES = 10 * 1024 * 1024  # 10 MB
 
 
-def get_feedback_service(session: AsyncSessionDep, checkpointer: CheckpointerDep) -> FeedbackService:
-    return FeedbackService(session, checkpointer)
+def get_feedback_service(
+    session: AsyncSessionDep,
+    checkpointer: CheckpointerDep,
+    store: StoreDep,
+    session_factory: SessionFactoryDep,
+) -> FeedbackService:
+    return FeedbackService(session, checkpointer, store, session_factory)
 
 
 FeedbackServiceDep = Annotated[FeedbackService, Depends(get_feedback_service)]
@@ -37,6 +50,7 @@ async def submit_feedback(
     customer_id: Annotated[int | None, Form()] = None,
     channel: Annotated[str, Form()] = "email",
     text: Annotated[str, Form()] = "",
+    auto_mode: Annotated[bool, Form()] = False,
     files: Annotated[list[UploadFile | str], File()] = [],  # noqa: B006 - FastAPI never mutates this default
 ) -> dict:
     parsed_files: list[tuple[str, str, bytes]] = []
@@ -54,7 +68,17 @@ async def submit_feedback(
         if len(content) > MAX_UPLOAD_BYTES:
             raise HTTPException(status_code=413, detail=f"file exceeds {MAX_UPLOAD_BYTES} byte limit")
         parsed_files.append((upload.filename or "file", mime_type, content))
-    return await service.create(customer_id, channel, text, parsed_files)
+    return await service.create(customer_id, channel, text, parsed_files, auto_mode=auto_mode)
+
+
+@router.get("", response_model=list[FeedbackDetailResponse])
+async def list_feedback(service: FeedbackServiceDep) -> list[dict]:
+    return await service.list_submissions()
+
+
+@router.post("/batch-run", response_model=BatchRunResponse)
+async def batch_run_feedback(payload: BatchRunRequest, service: FeedbackServiceDep) -> dict:
+    return await service.run_batch(payload.submission_ids)
 
 
 @router.get("/{submission_id}/stream")
@@ -76,6 +100,11 @@ async def review_feedback(submission_id: int, payload: ReviewRequest, service: F
     except SubmissionConflictError as exc:
         raise HTTPException(status_code=409, detail=str(exc)) from exc
     return _or_404(result)
+
+
+@router.get("/{submission_id}/actions", response_model=list[AgentActionResponse])
+async def list_agent_actions(submission_id: int, service: FeedbackServiceDep) -> list[dict]:
+    return _or_404(await service.list_actions(submission_id))
 
 
 @router.get("/{submission_id}/attachments", response_model=list[AttachmentResponse])

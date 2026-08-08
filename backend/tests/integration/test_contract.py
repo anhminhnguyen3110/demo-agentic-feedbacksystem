@@ -5,12 +5,27 @@ just "the fields I expect are present"). Business logic is covered elsewhere
 """
 
 import pytest
+from langgraph.pregel.main import GraphOutput
 
 from src.modules.feedback.seed_data import seed
 
 # Mirrors frontend/src/api/client.ts
 SUBMIT_RESPONSE_KEYS = {"id", "status"}
-FEEDBACK_DETAIL_KEYS = {"id", "status", "report"}
+FEEDBACK_DETAIL_KEYS = {
+    "id",
+    "status",
+    "report",
+    "created_at",
+    "channel",
+    "text",
+    "customer_id",
+    "customer_email",
+    "category",
+    "urgency",
+    "confidence",
+    "auto_mode",
+}
+AGENT_ACTION_KEYS = {"id", "action_type", "detail", "policy_reference", "created_at"}
 FEEDBACK_REPORT_KEYS = {
     "summary",
     "category",
@@ -36,28 +51,39 @@ _REPORT = {
 
 
 class _FakeAgent:
-    def __init__(self, captured_reports, captured_classifications, produce_report_on_resume: bool):
+    def __init__(
+        self,
+        captured_reports,
+        captured_classifications,
+        produce_report_on_resume: bool,
+        pause_again_on_resume: bool = False,
+    ):
         self._captured_reports = captured_reports
         self._captured_classifications = captured_classifications
         self._produce_report_on_resume = produce_report_on_resume
+        self._pause_again_on_resume = pause_again_on_resume
 
     async def astream(self, *args, **kwargs):
         self._captured_classifications.append({"category": "billing_complaint", "urgency": "medium", "confidence": 0.9})
-        yield "updates", {"__interrupt__": [{"value": {"action_requests": []}}]}
+        yield {"type": "updates", "ns": None, "data": {"__interrupt__": [{"value": {"action_requests": []}}]}}
 
     async def ainvoke(self, *args, **kwargs):
         if self._produce_report_on_resume:
             self._captured_reports.append(dict(_REPORT))
-        return {"messages": []}
+        # record_action is gated exactly like generate_report: approving the report can
+        # resume straight into a second interrupt, which review() must not mistake for
+        # "done" - see GraphOutput.interrupts, the real contract for ainvoke(version="v2").
+        interrupts = ("record_action-pending",) if self._pause_again_on_resume else ()
+        return GraphOutput(value={"messages": []}, interrupts=interrupts)
 
 
-def _patch_agent(monkeypatch, produce_report_on_resume: bool):
+def _patch_agent(monkeypatch, produce_report_on_resume: bool, pause_again_on_resume: bool = False):
     captured_reports: list[dict] = []
     captured_classifications: list[dict] = []
 
     def _build_agent(session, checkpointer, **kwargs):
         return (
-            _FakeAgent(captured_reports, captured_classifications, produce_report_on_resume),
+            _FakeAgent(captured_reports, captured_classifications, produce_report_on_resume, pause_again_on_resume),
             captured_reports,
             captured_classifications,
         )
@@ -73,6 +99,13 @@ def patch_approve_agent(monkeypatch):
 @pytest.fixture
 def patch_reject_agent(monkeypatch):
     _patch_agent(monkeypatch, produce_report_on_resume=False)
+
+
+@pytest.fixture
+def patch_agent_with_pending_action(monkeypatch):
+    """generate_report and record_action are both HITL-gated; approving the report can
+    resume the graph straight into record_action's own interrupt."""
+    _patch_agent(monkeypatch, produce_report_on_resume=True, pause_again_on_resume=True)
 
 
 async def _submit(client, **overrides):
@@ -119,6 +152,58 @@ async def test_contract_happy_path_approve(client, db_session, patch_approve_age
     attachments = await client.get(f"/api/v1/feedback/{submission_id}/attachments")
     assert attachments.status_code == 200
     assert attachments.json() == []
+
+
+@pytest.mark.asyncio
+async def test_contract_approving_report_can_pause_again_for_record_action(
+    client, db_session, patch_agent_with_pending_action
+):
+    """generate_report and record_action are both gated. Approving the first must not be
+    mistaken for "done" if the resumed run immediately pauses again at the second - this
+    was confirmed live: a second real approval executed record_action correctly (a row
+    landed in agent_actions) but the endpoint still reported "failed", because each
+    review() call builds a fresh agent closure and the report captured on the first
+    resume was never persisted, so the second resume's empty closure looked like a
+    no-op reject. The report itself must already be visible at this pause too - the
+    officer approving record_action should see what they already signed off on."""
+    await seed(db_session)
+    submission_id = await _submit(client)
+    await _stream_to_interrupt(client, submission_id)
+
+    review_response = await client.post(f"/api/v1/feedback/{submission_id}/review", json={"type": "approve"})
+    assert review_response.status_code == 200
+    body = review_response.json()
+    assert body["status"] == "awaiting_review"
+    assert body["report"] == _REPORT
+
+    # and the submission is actually still reviewable, not stuck, with the report
+    # persisted where a second review() call (a fresh agent closure) can find it
+    detail = (await client.get(f"/api/v1/feedback/{submission_id}")).json()
+    assert detail["status"] == "awaiting_review"
+    assert detail["report"] == _REPORT
+
+
+@pytest.mark.asyncio
+async def test_contract_second_approval_completes_using_the_persisted_report(client, db_session, monkeypatch):
+    """Continuation of the chained-interrupt scenario above: once the run pauses again at
+    record_action, a second approval that reaches a real end node (no more interrupts, and
+    this resume's own fresh closure produces no new report - record_action isn't
+    generate_report) must still complete using the report persisted by the first
+    approval, not treat the empty closure as "no report -> reject/fail"."""
+    await seed(db_session)
+    submission_id = await _submit(client)
+
+    _patch_agent(monkeypatch, produce_report_on_resume=True, pause_again_on_resume=True)
+    await _stream_to_interrupt(client, submission_id)
+    first = await client.post(f"/api/v1/feedback/{submission_id}/review", json={"type": "approve"})
+    assert first.json()["status"] == "awaiting_review"
+
+    _patch_agent(monkeypatch, produce_report_on_resume=False, pause_again_on_resume=False)
+    second = await client.post(f"/api/v1/feedback/{submission_id}/review", json={"type": "approve"})
+    assert second.status_code == 200
+    body = second.json()
+    assert body["status"] == "completed"
+    assert body["report"] == _REPORT
 
 
 @pytest.mark.asyncio
@@ -191,3 +276,21 @@ async def test_contract_attachment_shape_matches_frontend_type(client, db_sessio
     content_response = await client.get(f"/api/v1/feedback/{submission_id}/attachments/{attachment_id}/content")
     assert content_response.status_code == 200
     assert content_response.content == b"duplicate charge, please refund"
+
+
+@pytest.mark.asyncio
+async def test_contract_list_and_batch_run_shapes(client, db_session, patch_approve_agent):
+    await seed(db_session)
+    id_a = await _submit(client)
+    id_b = await _submit(client)
+
+    list_body = (await client.get("/api/v1/feedback")).json()
+    assert isinstance(list_body, list)
+    assert set(list_body[0].keys()) == FEEDBACK_DETAIL_KEYS
+
+    batch_response = await client.post("/api/v1/feedback/batch-run", json={"submission_ids": [id_a, id_b]})
+    assert batch_response.status_code == 200
+    batch_body = batch_response.json()
+    assert set(batch_body.keys()) == {"results", "rollup"}
+    assert set(batch_body["results"][0].keys()) == {"id", "status"}
+    assert isinstance(batch_body["rollup"], dict)
