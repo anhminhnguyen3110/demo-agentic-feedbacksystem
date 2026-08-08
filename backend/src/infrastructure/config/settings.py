@@ -12,7 +12,7 @@ class Settings(BaseSettings):
 
     nvidia_api_key: str = ""
     nvidia_base_url: str = "https://integrate.api.nvidia.com/v1"
-    nvidia_model: str = "nvidia/nemotron-3-ultra-550b-a55b"
+    nvidia_model: str = "z-ai/glm-5.2"
 
     langfuse_public_key: str = ""
     langfuse_secret_key: str = ""

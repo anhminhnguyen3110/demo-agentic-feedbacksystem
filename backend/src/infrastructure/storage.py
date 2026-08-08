@@ -11,10 +11,16 @@ _client = Minio(
     secure=False,
 )
 
+_bucket_ensured = False
+
 
 def _ensure_bucket() -> None:
+    global _bucket_ensured
+    if _bucket_ensured:
+        return
     if not _client.bucket_exists(settings.minio_bucket):
         _client.make_bucket(settings.minio_bucket)
+    _bucket_ensured = True
 
 
 def put_object(object_key: str, content: bytes, mime_type: str) -> None:

@@ -49,7 +49,7 @@ async def create_feedback_submission(
 async def update_feedback_submission(
     session: AsyncSession,
     submission: FeedbackSubmission,
-    classification: dict,
+    classification: dict | None,
     report: dict,
     status: str,
 ) -> FeedbackSubmission:
@@ -79,5 +79,14 @@ async def create_attachment(
 
 
 async def get_attachments_for_submission(session: AsyncSession, submission_id: int) -> list[Attachment]:
-    result = await session.scalars(select(Attachment).where(Attachment.submission_id == submission_id))
+    result = await session.scalars(
+        select(Attachment).where(Attachment.submission_id == submission_id).order_by(Attachment.id)
+    )
     return list(result.all())
+
+
+async def get_attachment(session: AsyncSession, submission_id: int, attachment_id: int) -> Attachment | None:
+    result = await session.execute(
+        select(Attachment).where(Attachment.id == attachment_id, Attachment.submission_id == submission_id)
+    )
+    return result.scalar_one_or_none()

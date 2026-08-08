@@ -11,7 +11,7 @@ if sys.platform == "win32":
 
 
 @asynccontextmanager
-async def checkpointer_lifespan():
-    async with AsyncPostgresSaver.from_conn_string(settings.checkpoint_database_url) as checkpointer:
+async def checkpointer_lifespan(conn_string: str | None = None):
+    async with AsyncPostgresSaver.from_conn_string(conn_string or settings.checkpoint_database_url) as checkpointer:
         await checkpointer.setup()
         yield checkpointer

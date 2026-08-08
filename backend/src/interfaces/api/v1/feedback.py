@@ -2,21 +2,20 @@ from typing import Annotated
 
 from fastapi import APIRouter, Depends, File, Form, HTTPException, UploadFile
 from fastapi.responses import Response, StreamingResponse
-from pydantic import BaseModel
 
 from src.infrastructure.dependencies import AsyncSessionDep, CheckpointerDep
 from src.modules.feedback.attachments import validate_mime_type
-from src.modules.feedback.service import FeedbackService
+from src.modules.feedback.schemas import (
+    AttachmentResponse,
+    FeedbackDetailResponse,
+    FeedbackSubmitResponse,
+    ReviewRequest,
+)
+from src.modules.feedback.service import FeedbackService, SubmissionConflictError
 
 router = APIRouter(prefix="/feedback", tags=["feedback"])
 
 MAX_UPLOAD_BYTES = 10 * 1024 * 1024  # 10 MB
-
-
-class ReviewRequest(BaseModel):
-    type: str
-    edited_action: dict | None = None
-    message: str | None = None
 
 
 def get_feedback_service(session: AsyncSessionDep, checkpointer: CheckpointerDep) -> FeedbackService:
@@ -26,16 +25,28 @@ def get_feedback_service(session: AsyncSessionDep, checkpointer: CheckpointerDep
 FeedbackServiceDep = Annotated[FeedbackService, Depends(get_feedback_service)]
 
 
-@router.post("")
+def _or_404(result):
+    if result is None:
+        raise HTTPException(status_code=404, detail="not found")
+    return result
+
+
+@router.post("", response_model=FeedbackSubmitResponse)
 async def submit_feedback(
     service: FeedbackServiceDep,
     customer_id: Annotated[int | None, Form()] = None,
     channel: Annotated[str, Form()] = "email",
     text: Annotated[str, Form()] = "",
-    files: Annotated[list[UploadFile], File()] = [],  # noqa: B006 - FastAPI never mutates this default
+    files: Annotated[list[UploadFile | str], File()] = [],  # noqa: B006 - FastAPI never mutates this default
 ) -> dict:
     parsed_files: list[tuple[str, str, bytes]] = []
     for upload in files:
+        # An unselected optional <input type="file"> sends a phantom empty part for
+        # this field; Starlette coerces it to a bare "" string (not an UploadFile)
+        # rather than failing request validation, so `list[UploadFile]` alone would
+        # 422 on every no-attachment submission - accept `str` too and skip it here.
+        if isinstance(upload, str) or upload.filename == "":
+            continue
         mime_type = upload.content_type or "application/octet-stream"
         if not validate_mime_type(mime_type):
             raise HTTPException(status_code=400, detail=f"unsupported file type: {mime_type}")
@@ -48,39 +59,32 @@ async def submit_feedback(
 
 @router.get("/{submission_id}/stream")
 async def stream_feedback(submission_id: int, service: FeedbackServiceDep) -> StreamingResponse:
+    _or_404(await service.get(submission_id))
     return StreamingResponse(service.stream_run(submission_id), media_type="text/event-stream")
 
 
-@router.get("/{submission_id}")
+@router.get("/{submission_id}", response_model=FeedbackDetailResponse)
 async def get_feedback(submission_id: int, service: FeedbackServiceDep) -> dict:
-    result = await service.get(submission_id)
-    if result is None:
-        raise HTTPException(status_code=404, detail="not found")
-    return result
+    return _or_404(await service.get(submission_id))
 
 
-@router.post("/{submission_id}/review")
+@router.post("/{submission_id}/review", response_model=FeedbackDetailResponse)
 async def review_feedback(submission_id: int, payload: ReviewRequest, service: FeedbackServiceDep) -> dict:
     decision = payload.model_dump(exclude_none=True)
-    result = await service.review(submission_id, decision)
-    if result is None:
-        raise HTTPException(status_code=404, detail="not found")
-    return result
+    try:
+        result = await service.review(submission_id, decision)
+    except SubmissionConflictError as exc:
+        raise HTTPException(status_code=409, detail=str(exc)) from exc
+    return _or_404(result)
 
 
-@router.get("/{submission_id}/attachments")
+@router.get("/{submission_id}/attachments", response_model=list[AttachmentResponse])
 async def list_attachments(submission_id: int, service: FeedbackServiceDep) -> list[dict]:
-    result = await service.list_attachments(submission_id)
-    if result is None:
-        raise HTTPException(status_code=404, detail="not found")
-    return result
+    return _or_404(await service.list_attachments(submission_id))
 
 
 @router.get("/{submission_id}/attachments/{attachment_id}/content")
 async def get_attachment_content(submission_id: int, attachment_id: int, service: FeedbackServiceDep) -> Response:
-    result = await service.get_attachment_content(submission_id, attachment_id)
-    if result is None:
-        raise HTTPException(status_code=404, detail="not found")
-    content, mime_type = result
+    content, mime_type = _or_404(await service.get_attachment_content(submission_id, attachment_id))
     headers = {"Content-Disposition": "attachment"} if not mime_type.startswith("image/") else None
     return Response(content=content, media_type=mime_type, headers=headers)

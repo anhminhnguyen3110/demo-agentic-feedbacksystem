@@ -1,10 +1,6 @@
 
 import pytest
-from httpx import ASGITransport, AsyncClient
 
-from src.infrastructure.database.session import get_session
-from src.infrastructure.dependencies import get_checkpointer
-from src.interfaces.main import app
 from src.modules.feedback.seed_data import seed
 
 
@@ -46,7 +42,7 @@ class _FailingAgent:
 
 @pytest.fixture
 def patch_failing_agent(monkeypatch):
-    def _build_agent(session, checkpointer, llm=None):
+    def _build_agent(session, checkpointer, **kwargs):
         return _FailingAgent(), [], []
 
     monkeypatch.setattr("src.modules.feedback.service.build_agent", _build_agent)
@@ -58,29 +54,13 @@ def patch_agent(monkeypatch):
     captured_classifications = []
     fakes = []
 
-    def _build_agent(session, checkpointer, llm=None):
+    def _build_agent(session, checkpointer, **kwargs):
         fake = _FakeAgent(captured_reports, captured_classifications)
         fakes.append(fake)
         return fake, captured_reports, captured_classifications
 
     monkeypatch.setattr("src.modules.feedback.service.build_agent", _build_agent)
     return fakes
-
-
-@pytest.fixture
-async def client(db_session):
-    async def override_get_session():
-        yield db_session
-
-    async def override_get_checkpointer():
-        return None
-
-    app.dependency_overrides[get_session] = override_get_session
-    app.dependency_overrides[get_checkpointer] = override_get_checkpointer
-    transport = ASGITransport(app=app)
-    async with AsyncClient(transport=transport, base_url="http://test") as ac:
-        yield ac
-    app.dependency_overrides.clear()
 
 
 @pytest.mark.asyncio
@@ -135,6 +115,26 @@ async def test_stream_marks_submission_failed_when_agent_raises(client, db_sessi
 
 
 @pytest.mark.asyncio
+async def test_submit_with_empty_file_part_is_not_rejected(client, db_session, patch_agent):
+    await seed(db_session)
+
+    # Browsers send a phantom empty file part (empty filename, empty bytes) for an
+    # unselected optional <input type="file">; the server must treat it as "no file".
+    response = await client.post(
+        "/api/v1/feedback",
+        data={"customer_id": "3", "channel": "email", "text": "feedback with no attachment"},
+        files={"files": ("", b"", "application/octet-stream")},
+    )
+    assert response.status_code == 200, response.json()
+
+
+@pytest.mark.asyncio
+async def test_stream_missing_submission_returns_404(client, db_session):
+    response = await client.get("/api/v1/feedback/999999/stream")
+    assert response.status_code == 404
+
+
+@pytest.mark.asyncio
 async def test_submit_rejects_unsupported_file_type(client, db_session, patch_agent):
     await seed(db_session)
 
@@ -171,8 +171,7 @@ async def test_review_twice_does_not_resume_completed_thread(client, db_session,
     assert review_fake.ainvoke_calls == 1
 
     second_review = await client.post(f"/api/v1/feedback/{submission_id}/review", json={"type": "approve"})
-    assert second_review.status_code == 200
-    assert second_review.json()["status"] == "completed"
+    assert second_review.status_code == 409
 
     # guard must stop the second call before it ever builds/resumes a new agent
     assert len(fakes) == 2

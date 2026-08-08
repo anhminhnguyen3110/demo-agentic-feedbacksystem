@@ -18,14 +18,25 @@ SYSTEM_PROMPT = (
 )
 
 
-def build_agent(session, checkpointer, llm: BaseChatModel | None = None):
+def build_agent(
+    session,
+    checkpointer,
+    llm: BaseChatModel | None = None,
+    customer_id: int | None = None,
+    known_classification: dict | None = None,
+):
     model = llm or ChatOpenAI(
         model=settings.nvidia_model,
         base_url=settings.nvidia_base_url,
         api_key=settings.nvidia_api_key,
-        temperature=0,
+        temperature=1,
+        top_p=1,
+        max_tokens=16384,
+        seed=42,
     )
-    tools, captured_reports, captured_classifications = build_tools(session, model)
+    tools, captured_reports, captured_classifications = build_tools(
+        session, model, customer_id=customer_id, known_classification=known_classification
+    )
     agent = create_deep_agent(
         model=model,
         tools=tools,

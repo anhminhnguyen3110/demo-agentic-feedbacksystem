@@ -6,6 +6,7 @@ from sqlalchemy.ext.asyncio import async_engine_from_config
 
 from src.infrastructure.config.settings import settings
 from src.infrastructure.database.base import Base
+from src.modules.feedback import models  # noqa: F401 - registers tables on Base.metadata for autogenerate
 
 config = context.config
 config.set_main_option("sqlalchemy.url", settings.database_url)
