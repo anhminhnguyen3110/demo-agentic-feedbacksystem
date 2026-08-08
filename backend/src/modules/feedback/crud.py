@@ -3,6 +3,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import selectinload
 
 from src.modules.feedback.models import (
+    AgentAction,
     Attachment,
     CsGuideline,
     Customer,
@@ -37,9 +38,11 @@ async def search_cs_guidelines(
 
 
 async def create_feedback_submission(
-    session: AsyncSession, customer_id: int | None, channel: str, text: str
+    session: AsyncSession, customer_id: int | None, channel: str, text: str, auto_mode: bool = False
 ) -> FeedbackSubmission:
-    submission = FeedbackSubmission(customer_id=customer_id, channel=channel, text=text, status="queued")
+    submission = FeedbackSubmission(
+        customer_id=customer_id, channel=channel, text=text, status="queued", auto_mode=auto_mode
+    )
     session.add(submission)
     await session.commit()
     await session.refresh(submission)
@@ -95,6 +98,32 @@ async def create_attachment(
 async def get_attachments_for_submission(session: AsyncSession, submission_id: int) -> list[Attachment]:
     result = await session.scalars(
         select(Attachment).where(Attachment.submission_id == submission_id).order_by(Attachment.id)
+    )
+    return list(result.all())
+
+
+async def create_agent_action(
+    session: AsyncSession,
+    submission_id: int,
+    action_type: str,
+    detail: str,
+    policy_reference: str | None,
+) -> AgentAction:
+    action = AgentAction(
+        submission_id=submission_id,
+        action_type=action_type,
+        detail=detail,
+        policy_reference=policy_reference,
+    )
+    session.add(action)
+    await session.commit()
+    await session.refresh(action)
+    return action
+
+
+async def get_agent_actions(session: AsyncSession, submission_id: int) -> list[AgentAction]:
+    result = await session.scalars(
+        select(AgentAction).where(AgentAction.submission_id == submission_id).order_by(AgentAction.id)
     )
     return list(result.all())
 

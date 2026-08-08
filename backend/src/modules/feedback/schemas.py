@@ -44,6 +44,15 @@ class FeedbackDetailResponse(BaseModel):
     category: str | None = None
     urgency: str | None = None
     confidence: float | None = None
+    auto_mode: bool = False
+
+
+class AgentActionResponse(BaseModel):
+    id: int
+    action_type: str
+    detail: str
+    policy_reference: str | None = None
+    created_at: datetime | None = None
 
 
 class AttachmentResponse(BaseModel):

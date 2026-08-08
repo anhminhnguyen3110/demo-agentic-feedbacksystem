@@ -9,6 +9,7 @@ export default function SubmitFeedbackPage() {
   const [channel, setChannel] = useState("email")
   const [text, setText] = useState("")
   const [file, setFile] = useState<File | null>(null)
+  const [autoMode, setAutoMode] = useState(false)
   const [error, setError] = useState<string | null>(null)
   const [submitting, setSubmitting] = useState(false)
 
@@ -27,6 +28,7 @@ export default function SubmitFeedbackPage() {
     if (customerId) formData.append("customer_id", customerId)
     formData.append("channel", channel)
     formData.append("text", text)
+    formData.append("auto_mode", String(autoMode))
     if (file) formData.append("files", file)
     try {
       const result = await submitFeedback(formData)
@@ -115,6 +117,22 @@ export default function SubmitFeedbackPage() {
               />
             </label>
           </div>
+          <label className="flex items-start gap-2 rounded-lg border border-slate-200 bg-slate-50 p-3">
+            <input
+              id="auto_mode"
+              type="checkbox"
+              checked={autoMode}
+              onChange={(e) => setAutoMode(e.target.checked)}
+              className="mt-0.5"
+            />
+            <span className="text-sm">
+              <span className="font-medium text-slate-800">Auto mode</span>
+              <span className="block text-xs text-slate-500">
+                Run unattended — the agent drafts the report and commits the action without pausing
+                for approval. Shell access stays human-gated either way.
+              </span>
+            </span>
+          </label>
           {error && <p className="text-sm text-rose-600">{error}</p>}
           <button
             type="submit"

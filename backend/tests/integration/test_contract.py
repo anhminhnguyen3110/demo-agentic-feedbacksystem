@@ -22,7 +22,9 @@ FEEDBACK_DETAIL_KEYS = {
     "category",
     "urgency",
     "confidence",
+    "auto_mode",
 }
+AGENT_ACTION_KEYS = {"id", "action_type", "detail", "policy_reference", "created_at"}
 FEEDBACK_REPORT_KEYS = {
     "summary",
     "category",

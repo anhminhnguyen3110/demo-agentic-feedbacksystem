@@ -2,14 +2,15 @@ from contextlib import asynccontextmanager
 
 from fastapi import FastAPI
 
-from src.infrastructure.checkpoint import checkpointer_lifespan
+from src.infrastructure.checkpoint import checkpointer_lifespan, store_lifespan
 from src.interfaces.api.v1.router import api_router
 
 
 @asynccontextmanager
 async def lifespan(app: FastAPI):
-    async with checkpointer_lifespan() as checkpointer:
+    async with checkpointer_lifespan() as checkpointer, store_lifespan() as store:
         app.state.checkpointer = checkpointer
+        app.state.store = store
         yield
 
 

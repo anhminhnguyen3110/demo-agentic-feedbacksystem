@@ -23,6 +23,15 @@ export type FeedbackDetail = {
   category: string | null
   urgency: string | null
   confidence: number | null
+  auto_mode: boolean
+}
+
+export type AgentAction = {
+  id: number
+  action_type: string
+  detail: string
+  policy_reference: string | null
+  created_at: string | null
 }
 
 export type BatchRunResponse = {
@@ -57,6 +66,11 @@ export async function submitFeedback(formData: FormData): Promise<{ id: number; 
 
 export async function getFeedback(id: number): Promise<FeedbackDetail> {
   const res = await fetch(`${BASE}/feedback/${id}`)
+  return parseOrThrow(res)
+}
+
+export async function listAgentActions(id: number): Promise<AgentAction[]> {
+  const res = await fetch(`${BASE}/feedback/${id}/actions`)
   return parseOrThrow(res)
 }
 

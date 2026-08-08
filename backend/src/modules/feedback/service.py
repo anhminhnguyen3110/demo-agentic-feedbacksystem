@@ -44,18 +44,27 @@ def _submission_to_dict(submission: FeedbackSubmission) -> dict:
         "urgency": classification.get("urgency"),
         "confidence": classification.get("confidence"),
         "report": submission.report,
+        "auto_mode": submission.auto_mode,
     }
 
 
 class FeedbackService:
-    def __init__(self, session: AsyncSession, checkpointer) -> None:
+    def __init__(self, session: AsyncSession, checkpointer, store=None) -> None:
         self.session = session
         self.checkpointer = checkpointer
+        self.store = store
 
     async def create(
-        self, customer_id: int | None, channel: str, text: str, files: list[tuple[str, str, bytes]]
+        self,
+        customer_id: int | None,
+        channel: str,
+        text: str,
+        files: list[tuple[str, str, bytes]],
+        auto_mode: bool = False,
     ) -> dict:
-        submission = await crud.create_feedback_submission(self.session, customer_id, channel, text)
+        submission = await crud.create_feedback_submission(
+            self.session, customer_id, channel, text, auto_mode=auto_mode
+        )
         for filename, mime_type, content in files:
             object_key = f"{submission.id}/{uuid.uuid4()}"
             await asyncio.to_thread(storage.put_object, object_key, content, mime_type)
@@ -101,7 +110,12 @@ class FeedbackService:
                     content_blocks.append({"type": "text", "text": row.extracted_text})
 
             agent, captured_reports, captured_classifications = build_agent(
-                session=self.session, checkpointer=self.checkpointer, customer_id=submission.customer_id
+                session=self.session,
+                checkpointer=self.checkpointer,
+                customer_id=submission.customer_id,
+                submission_id=submission_id,
+                auto_mode=submission.auto_mode,
+                store=self.store,
             )
             config = {"configurable": {"thread_id": str(submission_id)}}
 
@@ -177,6 +191,9 @@ class FeedbackService:
             checkpointer=self.checkpointer,
             customer_id=submission.customer_id,
             known_classification=submission.classification,
+            submission_id=submission_id,
+            auto_mode=submission.auto_mode,
+            store=self.store,
         )
         config = {"configurable": {"thread_id": str(submission_id)}}
         try:
@@ -212,6 +229,22 @@ class FeedbackService:
         if submission is None:
             return None
         return _submission_to_dict(submission)
+
+    async def list_actions(self, submission_id: int) -> list[dict] | None:
+        submission = await crud.get_feedback_submission(self.session, submission_id)
+        if submission is None:
+            return None
+        rows = await crud.get_agent_actions(self.session, submission_id)
+        return [
+            {
+                "id": row.id,
+                "action_type": row.action_type,
+                "detail": row.detail,
+                "policy_reference": row.policy_reference,
+                "created_at": row.created_at,
+            }
+            for row in rows
+        ]
 
     async def list_submissions(self) -> list[dict]:
         submissions = await crud.list_feedback_submissions(self.session)

@@ -128,6 +128,49 @@ async def test_submit_with_empty_file_part_is_not_rejected(client, db_session, p
 
 
 @pytest.mark.asyncio
+async def test_submit_records_auto_mode_flag(client, db_session, patch_agent):
+    await seed(db_session)
+
+    auto = await client.post(
+        "/api/v1/feedback",
+        data={"customer_id": "3", "channel": "email", "text": "auto", "auto_mode": "true"},
+    )
+    reviewed = await client.post(
+        "/api/v1/feedback",
+        data={"customer_id": "3", "channel": "email", "text": "reviewed"},
+    )
+
+    by_id = {item["id"]: item for item in (await client.get("/api/v1/feedback")).json()}
+    assert by_id[auto.json()["id"]]["auto_mode"] is True
+    assert by_id[reviewed.json()["id"]]["auto_mode"] is False
+
+
+@pytest.mark.asyncio
+async def test_agent_actions_endpoint_returns_recorded_actions(client, db_session, patch_agent):
+    from src.modules.feedback import crud
+
+    await seed(db_session)
+    submit = await client.post(
+        "/api/v1/feedback",
+        data={"customer_id": "3", "channel": "email", "text": "billed twice"},
+    )
+    submission_id = submit.json()["id"]
+    await crud.create_agent_action(
+        db_session, submission_id, "issue_refund", "Refund the duplicate charge.", "Refund Policy"
+    )
+
+    response = await client.get(f"/api/v1/feedback/{submission_id}/actions")
+
+    assert response.status_code == 200
+    body = response.json()
+    assert len(body) == 1
+    assert body[0]["action_type"] == "issue_refund"
+    assert body[0]["policy_reference"] == "Refund Policy"
+
+    assert (await client.get("/api/v1/feedback/999999/actions")).status_code == 404
+
+
+@pytest.mark.asyncio
 async def test_stream_missing_submission_returns_404(client, db_session):
     response = await client.get("/api/v1/feedback/999999/stream")
     assert response.status_code == 404

@@ -1,10 +1,12 @@
 import { useEffect, useState } from "react"
 import { Link, useOutletContext, useParams } from "react-router-dom"
 import {
+  AgentAction,
   Attachment,
   FeedbackDetail,
   attachmentContentUrl,
   getFeedback,
+  listAgentActions,
   listAttachments,
   reviewFeedback,
 } from "../../api/client"
@@ -21,6 +23,7 @@ export default function FeedbackDetailPage() {
   const { state, events } = useFeedbackStream(submissionId)
   const { refresh } = useOutletContext<LayoutContext>()
   const [attachments, setAttachments] = useState<Attachment[]>([])
+  const [actions, setActions] = useState<AgentAction[]>([])
   const [result, setResult] = useState<FeedbackDetail | null>(null)
   const [reviewing, setReviewing] = useState(false)
   const [note, setNote] = useState("")
@@ -43,6 +46,13 @@ export default function FeedbackDetailPage() {
       })
       .catch(() => {
         if (!cancelled) setAttachments([])
+      })
+    listAgentActions(submissionId)
+      .then((rows) => {
+        if (!cancelled) setActions(rows)
+      })
+      .catch(() => {
+        if (!cancelled) setActions([])
       })
     return () => {
       cancelled = true
@@ -233,6 +243,29 @@ export default function FeedbackDetailPage() {
             ))
           ) : (
             <p className="text-sm text-slate-400">No evidence retrieved yet.</p>
+          )}
+
+          {actions.length > 0 && (
+            <>
+              <div className="pt-3 text-xs font-semibold uppercase tracking-wide text-emerald-700">
+                Committed actions
+              </div>
+              <p className="text-xs text-slate-400">
+                Written to the system of record by the agent, after human approval.
+              </p>
+              {actions.map((action) => (
+                <div
+                  key={action.id}
+                  className="rounded-lg border border-emerald-200 bg-emerald-50 p-3 text-sm text-slate-700"
+                >
+                  <div className="font-medium text-emerald-800">{action.action_type}</div>
+                  <p className="mt-1">{action.detail}</p>
+                  {action.policy_reference && (
+                    <p className="mt-1 text-xs text-slate-500">via {action.policy_reference}</p>
+                  )}
+                </div>
+              ))}
+            </>
           )}
         </aside>
       </div>

@@ -1,7 +1,8 @@
 from datetime import datetime
 
 from pgvector.sqlalchemy import VECTOR
-from sqlalchemy import JSON, BigInteger, ForeignKey, String, Text, text
+from sqlalchemy import JSON, BigInteger, Boolean, ForeignKey, String, Text
+from sqlalchemy import text as sql_text
 from sqlalchemy.orm import Mapped, mapped_column, relationship
 
 from src.infrastructure.database.base import Base
@@ -10,7 +11,7 @@ EMBEDDING_DIM = 384
 
 
 class TimestampMixin:
-    created_at: Mapped[datetime] = mapped_column(server_default=text("now()"))
+    created_at: Mapped[datetime] = mapped_column(server_default=sql_text("now()"))
 
 
 class Customer(Base, TimestampMixin):
@@ -74,6 +75,7 @@ class FeedbackSubmission(Base, TimestampMixin):
     classification: Mapped[dict | None] = mapped_column(JSON, nullable=True)
     report: Mapped[dict | None] = mapped_column(JSON, nullable=True)
     status: Mapped[str] = mapped_column(String(50), default="queued")
+    auto_mode: Mapped[bool] = mapped_column(Boolean, default=False, server_default=sql_text("false"))
 
     customer: Mapped["Customer | None"] = relationship()
 
@@ -87,3 +89,16 @@ class Attachment(Base, TimestampMixin):
     mime_type: Mapped[str] = mapped_column(String(100))
     object_key: Mapped[str] = mapped_column(String(255))
     extracted_text: Mapped[str | None] = mapped_column(Text, nullable=True)
+
+
+class AgentAction(Base, TimestampMixin):
+    """A side-effecting action the agent took on a submission (escalation, refund,
+    log-only). Written by the `record_action` tool, which is HITL-gated."""
+
+    __tablename__ = "agent_actions"
+
+    id: Mapped[int] = mapped_column(BigInteger, primary_key=True)
+    submission_id: Mapped[int] = mapped_column(ForeignKey("feedback_submissions.id"))
+    action_type: Mapped[str] = mapped_column(String(50))
+    detail: Mapped[str] = mapped_column(Text)
+    policy_reference: Mapped[str | None] = mapped_column(Text, nullable=True)

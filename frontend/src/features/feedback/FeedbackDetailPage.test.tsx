@@ -32,6 +32,7 @@ function baseDetail(overrides: Partial<FeedbackDetail>): FeedbackDetail {
     category: null,
     urgency: null,
     confidence: null,
+    auto_mode: false,
     ...overrides,
   }
 }

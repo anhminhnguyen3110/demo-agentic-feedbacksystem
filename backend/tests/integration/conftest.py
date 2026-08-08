@@ -2,6 +2,7 @@ import pytest
 import pytest_asyncio
 import sqlalchemy as sa
 from httpx import ASGITransport, AsyncClient
+from langgraph.store.memory import InMemoryStore
 from sqlalchemy.ext.asyncio import async_sessionmaker, create_async_engine
 from testcontainers.community.minio import MinioContainer
 from testcontainers.community.postgres import PostgresContainer
@@ -10,7 +11,7 @@ from src.infrastructure import storage
 from src.infrastructure.checkpoint import checkpointer_lifespan
 from src.infrastructure.database.base import Base
 from src.infrastructure.database.session import get_session
-from src.infrastructure.dependencies import get_checkpointer
+from src.infrastructure.dependencies import get_checkpointer, get_store
 from src.interfaces.main import app
 
 
@@ -60,8 +61,14 @@ async def client(db_session):
     async def override_get_checkpointer():
         return None
 
+    test_store = InMemoryStore()
+
+    async def override_get_store():
+        return test_store
+
     app.dependency_overrides[get_session] = override_get_session
     app.dependency_overrides[get_checkpointer] = override_get_checkpointer
+    app.dependency_overrides[get_store] = override_get_store
     transport = ASGITransport(app=app)
     async with AsyncClient(transport=transport, base_url="http://test") as ac:
         yield ac
