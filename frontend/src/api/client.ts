@@ -15,6 +15,19 @@ export type FeedbackDetail = {
   id: number
   status: string
   report: FeedbackReport | null
+  created_at: string | null
+  channel: string | null
+  text: string | null
+  customer_id: number | null
+  customer_email: string | null
+  category: string | null
+  urgency: string | null
+  confidence: number | null
+}
+
+export type BatchRunResponse = {
+  results: { id: number; status: string }[]
+  rollup: Record<string, number>
 }
 
 export type Attachment = {
@@ -44,6 +57,20 @@ export async function submitFeedback(formData: FormData): Promise<{ id: number; 
 
 export async function getFeedback(id: number): Promise<FeedbackDetail> {
   const res = await fetch(`${BASE}/feedback/${id}`)
+  return parseOrThrow(res)
+}
+
+export async function listFeedback(): Promise<FeedbackDetail[]> {
+  const res = await fetch(`${BASE}/feedback`)
+  return parseOrThrow(res)
+}
+
+export async function runBatch(submissionIds: number[]): Promise<BatchRunResponse> {
+  const res = await fetch(`${BASE}/feedback/batch-run`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ submission_ids: submissionIds }),
+  })
   return parseOrThrow(res)
 }
 

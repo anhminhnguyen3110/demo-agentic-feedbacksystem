@@ -1,12 +1,13 @@
+from datetime import datetime
 from typing import Literal
 
-from pydantic import BaseModel
+from pydantic import BaseModel, Field
 
 
 class Classification(BaseModel):
     category: str
     urgency: str
-    confidence: float
+    confidence: float = Field(ge=0.0, le=1.0)
 
 
 class FeedbackReport(BaseModel):
@@ -16,7 +17,7 @@ class FeedbackReport(BaseModel):
     customer_context: str
     policy_references: list[str]
     suggested_actions: list[str]
-    confidence: float
+    confidence: float = Field(ge=0.0, le=1.0)
     needs_human_review: bool
 
 
@@ -35,6 +36,14 @@ class FeedbackDetailResponse(BaseModel):
     id: int
     status: str
     report: FeedbackReport | None = None
+    created_at: datetime | None = None
+    channel: str | None = None
+    text: str | None = None
+    customer_id: int | None = None
+    customer_email: str | None = None
+    category: str | None = None
+    urgency: str | None = None
+    confidence: float | None = None
 
 
 class AttachmentResponse(BaseModel):
@@ -42,3 +51,17 @@ class AttachmentResponse(BaseModel):
     filename: str
     mime_type: str
     extracted_text: str | None = None
+
+
+class BatchRunRequest(BaseModel):
+    submission_ids: list[int]
+
+
+class BatchRunResult(BaseModel):
+    id: int
+    status: str
+
+
+class BatchRunResponse(BaseModel):
+    results: list[BatchRunResult]
+    rollup: dict[str, int]

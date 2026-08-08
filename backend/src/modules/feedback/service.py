@@ -10,8 +10,11 @@ from src.infrastructure import storage
 from src.modules.feedback import attachments as attachments_mod
 from src.modules.feedback import crud
 from src.modules.feedback.agent.orchestrator import build_agent
+from src.modules.feedback.models import FeedbackSubmission
 
 logger = logging.getLogger(__name__)
+
+_IN_FLIGHT_RUNS: set[int] = set()
 
 
 class SubmissionConflictError(Exception):
@@ -25,6 +28,23 @@ def _to_json(data) -> str:
         return json.dumps(data)
     except TypeError:
         return json.dumps(str(data))
+
+
+def _submission_to_dict(submission: FeedbackSubmission) -> dict:
+    classification = submission.classification or {}
+    return {
+        "id": submission.id,
+        "created_at": submission.created_at,
+        "channel": submission.channel,
+        "text": submission.text,
+        "customer_id": submission.customer_id,
+        "customer_email": submission.customer.email if submission.customer else None,
+        "status": submission.status,
+        "category": classification.get("category"),
+        "urgency": classification.get("urgency"),
+        "confidence": classification.get("confidence"),
+        "report": submission.report,
+    }
 
 
 class FeedbackService:
@@ -53,59 +73,82 @@ class FeedbackService:
             yield "event: error\ndata: not found\n\n"
             return
 
-        if submission.status != "processing":
+        if submission.status not in ("queued", "processing"):
             yield f"event: status\ndata: {json.dumps({'status': submission.status})}\n\n"
             return
 
-        rows = await crud.get_attachments_for_submission(self.session, submission_id)
-        content_blocks = [{"type": "text", "text": submission.text}]
-        for row in rows:
-            if row.mime_type in ("image/png", "image/jpeg"):
-                raw = await asyncio.to_thread(storage.get_object, row.object_key)
-                content_blocks.append(attachments_mod.build_image_content_block(row.mime_type, raw))
-            elif row.extracted_text:
-                content_blocks.append({"type": "text", "text": row.extracted_text})
-
-        agent, captured_reports, captured_classifications = build_agent(
-            session=self.session, checkpointer=self.checkpointer, customer_id=submission.customer_id
-        )
-        config = {"configurable": {"thread_id": str(submission_id)}}
+        # A reconnect while status is still "processing" (browser retry, duplicate tab,
+        # manual reload) would otherwise start a second concurrent agent.astream() against
+        # the same checkpoint thread. Guard in-process against that; a real multi-worker
+        # deployment would need a DB-level lock instead of this in-memory set.
+        if submission_id in _IN_FLIGHT_RUNS:
+            yield f"event: status\ndata: {json.dumps({'status': submission.status})}\n\n"
+            return
+        _IN_FLIGHT_RUNS.add(submission_id)
 
         try:
-            async for mode, data in agent.astream(
-                {"messages": [{"role": "user", "content": content_blocks}]},
-                config=config,
-                stream_mode=["messages", "updates"],
-                version="v2",
-            ):
-                if mode == "updates" and "__interrupt__" in data:
-                    submission.status = "awaiting_review"
-                    submission.classification = captured_classifications[-1] if captured_classifications else None
-                    await self.session.commit()
-                    yield "event: interrupt\ndata: {}\n\n"
-                    return
-                yield f"event: {mode}\ndata: {_to_json(data)}\n\n"
-        except Exception:
-            logger.exception("agent run failed for submission %s", submission_id)
-            submission.status = "failed"
-            await self.session.commit()
-            yield f"event: error\ndata: {_to_json({'error': 'agent run failed, see server logs'})}\n\n"
-            return
+            if submission.status == "queued":
+                submission.status = "processing"
+                await self.session.commit()
 
-        if captured_reports:
-            await crud.update_feedback_submission(
-                self.session,
-                submission,
-                classification=captured_classifications[-1] if captured_classifications else None,
-                report=captured_reports[-1],
-                status="completed",
+            rows = await crud.get_attachments_for_submission(self.session, submission_id)
+            content_blocks = [{"type": "text", "text": submission.text}]
+            for row in rows:
+                if row.mime_type in ("image/png", "image/jpeg"):
+                    raw = await asyncio.to_thread(storage.get_object, row.object_key)
+                    content_blocks.append(attachments_mod.build_image_content_block(row.mime_type, raw))
+                elif row.extracted_text:
+                    content_blocks.append({"type": "text", "text": row.extracted_text})
+
+            agent, captured_reports, captured_classifications = build_agent(
+                session=self.session, checkpointer=self.checkpointer, customer_id=submission.customer_id
             )
-            yield f"event: done\ndata: {json.dumps(captured_reports[-1])}\n\n"
-        else:
-            logger.warning("agent finished without producing a report for submission %s", submission_id)
-            submission.status = "failed"
-            await self.session.commit()
-            yield f"event: error\ndata: {_to_json({'error': 'agent finished without producing a report'})}\n\n"
+            config = {"configurable": {"thread_id": str(submission_id)}}
+
+            try:
+                async for chunk in agent.astream(
+                    {"messages": [{"role": "user", "content": content_blocks}]},
+                    config=config,
+                    stream_mode=["messages", "updates"],
+                    version="v2",
+                ):
+                    # version="v2" with a list stream_mode yields dicts
+                    # ({"type", "ns", "data"[, "interrupts"]}), not (mode, data) tuples -
+                    # confirmed against a live run; the installed langgraph source's
+                    # tuple-yielding branch is only taken pre-v2.
+                    mode, data = chunk["type"], chunk["data"]
+                    if mode == "updates" and "__interrupt__" in data:
+                        submission.status = "awaiting_review"
+                        submission.classification = (
+                            captured_classifications[-1] if captured_classifications else None
+                        )
+                        await self.session.commit()
+                        yield "event: interrupt\ndata: {}\n\n"
+                        return
+                    yield f"event: {mode}\ndata: {_to_json(data)}\n\n"
+            except Exception:
+                logger.exception("agent run failed for submission %s", submission_id)
+                submission.status = "failed"
+                await self.session.commit()
+                yield f"event: error\ndata: {_to_json({'error': 'agent run failed, see server logs'})}\n\n"
+                return
+
+            if captured_reports:
+                await crud.update_feedback_submission(
+                    self.session,
+                    submission,
+                    classification=captured_classifications[-1] if captured_classifications else None,
+                    report=captured_reports[-1],
+                    status="completed",
+                )
+                yield f"event: done\ndata: {json.dumps(captured_reports[-1])}\n\n"
+            else:
+                logger.warning("agent finished without producing a report for submission %s", submission_id)
+                submission.status = "failed"
+                await self.session.commit()
+                yield f"event: error\ndata: {_to_json({'error': 'agent finished without producing a report'})}\n\n"
+        finally:
+            _IN_FLIGHT_RUNS.discard(submission_id)
 
     @observe()
     async def review(self, submission_id: int, decision: dict) -> dict | None:
@@ -168,7 +211,25 @@ class FeedbackService:
         submission = await crud.get_feedback_submission(self.session, submission_id)
         if submission is None:
             return None
-        return {"id": submission.id, "report": submission.report, "status": submission.status}
+        return _submission_to_dict(submission)
+
+    async def list_submissions(self) -> list[dict]:
+        submissions = await crud.list_feedback_submissions(self.session)
+        return [_submission_to_dict(s) for s in submissions]
+
+    async def run_batch(self, submission_ids: list[int]) -> dict:
+        statuses: list[str] = []
+        for submission_id in submission_ids:
+            async for _chunk in self.stream_run(submission_id):
+                pass
+            submission = await crud.get_feedback_submission(self.session, submission_id)
+            statuses.append(submission.status if submission else "not_found")
+
+        rollup: dict[str, int] = {}
+        for status in statuses:
+            rollup[status] = rollup.get(status, 0) + 1
+        results = [{"id": sid, "status": status} for sid, status in zip(submission_ids, statuses, strict=True)]
+        return {"results": results, "rollup": rollup}
 
     async def list_attachments(self, submission_id: int) -> list[dict] | None:
         submission = await crud.get_feedback_submission(self.session, submission_id)

@@ -22,7 +22,7 @@ describe("useFeedbackStream", () => {
     expect(result.current.state).toBe("awaiting_review")
   })
 
-  it("transitions to done on a done event and records it", () => {
+  it("transitions to completed on a done event and records it", () => {
     vi.stubGlobal("EventSource", MockEventSource as unknown as typeof EventSource)
     const { result } = renderHook(() => useFeedbackStream(2))
 
@@ -30,8 +30,19 @@ describe("useFeedbackStream", () => {
       MockEventSource.instances[0].emit("done", '{"summary": "ok"}')
     })
 
-    expect(result.current.state).toBe("done")
+    expect(result.current.state).toBe("completed")
     expect(result.current.events).toContain('{"summary": "ok"}')
+  })
+
+  it("reflects failed/rejected statuses instead of collapsing them", () => {
+    vi.stubGlobal("EventSource", MockEventSource as unknown as typeof EventSource)
+    const { result } = renderHook(() => useFeedbackStream(5))
+
+    act(() => {
+      MockEventSource.instances[0].emit("status", '{"status": "failed"}')
+    })
+
+    expect(result.current.state).toBe("failed")
   })
 
   it("transitions to error on a malformed status payload", () => {

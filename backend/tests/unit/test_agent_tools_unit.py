@@ -1,4 +1,5 @@
 import pytest
+from pydantic import ValidationError
 
 from src.modules.feedback.agent.tools import build_tools
 from src.modules.feedback.schemas import Classification, FeedbackReport
@@ -76,6 +77,13 @@ async def test_generate_report_forces_needs_human_review_when_classification_con
 
     assert result["needs_human_review"] is True
     assert captured_reports[0]["needs_human_review"] is True
+
+
+def test_classification_rejects_out_of_range_confidence():
+    """A real live run against z-ai/glm-5.2 returned confidence=4.0 - models don't
+    reliably respect an unstated 0-1 range, so the schema must enforce it."""
+    with pytest.raises(ValidationError):
+        Classification(category="billing_complaint", urgency="high", confidence=4.0)
 
 
 def test_generate_report_validates_schema():

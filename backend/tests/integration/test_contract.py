@@ -10,7 +10,19 @@ from src.modules.feedback.seed_data import seed
 
 # Mirrors frontend/src/api/client.ts
 SUBMIT_RESPONSE_KEYS = {"id", "status"}
-FEEDBACK_DETAIL_KEYS = {"id", "status", "report"}
+FEEDBACK_DETAIL_KEYS = {
+    "id",
+    "status",
+    "report",
+    "created_at",
+    "channel",
+    "text",
+    "customer_id",
+    "customer_email",
+    "category",
+    "urgency",
+    "confidence",
+}
 FEEDBACK_REPORT_KEYS = {
     "summary",
     "category",
@@ -43,7 +55,7 @@ class _FakeAgent:
 
     async def astream(self, *args, **kwargs):
         self._captured_classifications.append({"category": "billing_complaint", "urgency": "medium", "confidence": 0.9})
-        yield "updates", {"__interrupt__": [{"value": {"action_requests": []}}]}
+        yield {"type": "updates", "ns": None, "data": {"__interrupt__": [{"value": {"action_requests": []}}]}}
 
     async def ainvoke(self, *args, **kwargs):
         if self._produce_report_on_resume:
@@ -191,3 +203,21 @@ async def test_contract_attachment_shape_matches_frontend_type(client, db_sessio
     content_response = await client.get(f"/api/v1/feedback/{submission_id}/attachments/{attachment_id}/content")
     assert content_response.status_code == 200
     assert content_response.content == b"duplicate charge, please refund"
+
+
+@pytest.mark.asyncio
+async def test_contract_list_and_batch_run_shapes(client, db_session, patch_approve_agent):
+    await seed(db_session)
+    id_a = await _submit(client)
+    id_b = await _submit(client)
+
+    list_body = (await client.get("/api/v1/feedback")).json()
+    assert isinstance(list_body, list)
+    assert set(list_body[0].keys()) == FEEDBACK_DETAIL_KEYS
+
+    batch_response = await client.post("/api/v1/feedback/batch-run", json={"submission_ids": [id_a, id_b]})
+    assert batch_response.status_code == 200
+    batch_body = batch_response.json()
+    assert set(batch_body.keys()) == {"results", "rollup"}
+    assert set(batch_body["results"][0].keys()) == {"id", "status"}
+    assert isinstance(batch_body["rollup"], dict)

@@ -1,4 +1,3 @@
-
 import pytest
 
 from src.modules.feedback.seed_data import seed
@@ -14,8 +13,8 @@ class _FakeAgent:
     async def astream(self, *args, **kwargs):
         self.astream_calls += 1
         self._captured_classifications.append({"category": "billing_complaint", "urgency": "medium", "confidence": 0.9})
-        yield "updates", {"model": {"messages": []}}
-        yield "updates", {"__interrupt__": [{"value": {"action_requests": []}}]}
+        yield {"type": "updates", "ns": None, "data": {"model": {"messages": []}}}
+        yield {"type": "updates", "ns": None, "data": {"__interrupt__": [{"value": {"action_requests": []}}]}}
 
     async def ainvoke(self, *args, **kwargs):
         self.ainvoke_calls += 1
@@ -74,7 +73,7 @@ async def test_submit_stream_review_flow(client, db_session, patch_agent):
     )
     assert submit_response.status_code == 200
     body = submit_response.json()
-    assert body["status"] == "processing"
+    assert body["status"] == "queued"
     submission_id = body["id"]
 
     async with client.stream("GET", f"/api/v1/feedback/{submission_id}/stream") as stream_response:
@@ -203,6 +202,35 @@ async def test_stream_twice_after_interrupt_does_not_rerun_agent(client, db_sess
 
 
 @pytest.mark.asyncio
+async def test_stream_reconnect_while_in_flight_does_not_rerun_agent(client, db_session, patch_agent):
+    """A reload/duplicate-tab reconnect while status is still "processing" (not yet
+    awaiting_review) must not start a second concurrent agent run against the same
+    checkpoint thread - this was reproduced live against a real LLM run. Simulate the
+    "already running" state directly (`_IN_FLIGHT_RUNS`) rather than racing two real
+    requests against the single shared test DB session, which deadlocks."""
+    fakes = patch_agent
+    await seed(db_session)
+
+    submit_response = await client.post(
+        "/api/v1/feedback",
+        data={"customer_id": "3", "channel": "email", "text": "I was charged twice"},
+    )
+    submission_id = submit_response.json()["id"]
+
+    from src.modules.feedback import service as service_module
+
+    service_module._IN_FLIGHT_RUNS.add(submission_id)
+    try:
+        async with client.stream("GET", f"/api/v1/feedback/{submission_id}/stream") as stream_response:
+            chunks = [chunk async for chunk in stream_response.aiter_text()]
+    finally:
+        service_module._IN_FLIGHT_RUNS.discard(submission_id)
+
+    assert any('"queued"' in chunk for chunk in chunks)
+    assert len(fakes) == 0  # build_agent must never be reached while already in flight
+
+
+@pytest.mark.asyncio
 async def test_list_and_fetch_attachment_content(client, db_session, patch_agent):
     await seed(db_session)
 
@@ -228,3 +256,48 @@ async def test_list_and_fetch_attachment_content(client, db_session, patch_agent
 
     missing_response = await client.get(f"/api/v1/feedback/{submission_id}/attachments/999999/content")
     assert missing_response.status_code == 404
+
+
+@pytest.mark.asyncio
+async def test_list_feedback_returns_summary_fields_for_all_submissions(client, db_session, patch_agent):
+    await seed(db_session)
+
+    submit_response = await client.post(
+        "/api/v1/feedback",
+        data={"customer_id": "3", "channel": "email", "text": "I was charged twice"},
+    )
+    submission_id = submit_response.json()["id"]
+
+    list_response = await client.get("/api/v1/feedback")
+    assert list_response.status_code == 200
+    items = list_response.json()
+    assert len(items) == 1
+    item = items[0]
+    assert item["id"] == submission_id
+    assert item["status"] == "queued"
+    assert item["customer_email"] == "carla.reyes@example.com"
+    assert item["category"] is None  # not yet triaged
+
+
+@pytest.mark.asyncio
+async def test_batch_run_processes_queued_submissions_and_returns_rollup(client, db_session, patch_agent):
+    await seed(db_session)
+
+    ids = []
+    for _ in range(2):
+        response = await client.post(
+            "/api/v1/feedback",
+            data={"customer_id": "3", "channel": "email", "text": "I was charged twice"},
+        )
+        ids.append(response.json()["id"])
+
+    batch_response = await client.post("/api/v1/feedback/batch-run", json={"submission_ids": ids})
+    assert batch_response.status_code == 200
+    body = batch_response.json()
+    assert {r["id"] for r in body["results"]} == set(ids)
+    assert all(r["status"] == "awaiting_review" for r in body["results"])
+    assert body["rollup"] == {"awaiting_review": 2}
+
+    list_response = await client.get("/api/v1/feedback")
+    statuses = {item["id"]: item["status"] for item in list_response.json()}
+    assert all(statuses[i] == "awaiting_review" for i in ids)

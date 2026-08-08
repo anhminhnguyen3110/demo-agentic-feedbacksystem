@@ -73,7 +73,9 @@ class FeedbackSubmission(Base, TimestampMixin):
     text: Mapped[str] = mapped_column(Text)
     classification: Mapped[dict | None] = mapped_column(JSON, nullable=True)
     report: Mapped[dict | None] = mapped_column(JSON, nullable=True)
-    status: Mapped[str] = mapped_column(String(50), default="processing")
+    status: Mapped[str] = mapped_column(String(50), default="queued")
+
+    customer: Mapped["Customer | None"] = relationship()
 
 
 class Attachment(Base, TimestampMixin):

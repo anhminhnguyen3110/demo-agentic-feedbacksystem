@@ -7,6 +7,8 @@ from src.infrastructure.dependencies import AsyncSessionDep, CheckpointerDep
 from src.modules.feedback.attachments import validate_mime_type
 from src.modules.feedback.schemas import (
     AttachmentResponse,
+    BatchRunRequest,
+    BatchRunResponse,
     FeedbackDetailResponse,
     FeedbackSubmitResponse,
     ReviewRequest,
@@ -55,6 +57,16 @@ async def submit_feedback(
             raise HTTPException(status_code=413, detail=f"file exceeds {MAX_UPLOAD_BYTES} byte limit")
         parsed_files.append((upload.filename or "file", mime_type, content))
     return await service.create(customer_id, channel, text, parsed_files)
+
+
+@router.get("", response_model=list[FeedbackDetailResponse])
+async def list_feedback(service: FeedbackServiceDep) -> list[dict]:
+    return await service.list_submissions()
+
+
+@router.post("/batch-run", response_model=BatchRunResponse)
+async def batch_run_feedback(payload: BatchRunRequest, service: FeedbackServiceDep) -> dict:
+    return await service.run_batch(payload.submission_ids)
 
 
 @router.get("/{submission_id}/stream")

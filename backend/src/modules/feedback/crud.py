@@ -39,11 +39,21 @@ async def search_cs_guidelines(
 async def create_feedback_submission(
     session: AsyncSession, customer_id: int | None, channel: str, text: str
 ) -> FeedbackSubmission:
-    submission = FeedbackSubmission(customer_id=customer_id, channel=channel, text=text, status="processing")
+    submission = FeedbackSubmission(customer_id=customer_id, channel=channel, text=text, status="queued")
     session.add(submission)
     await session.commit()
     await session.refresh(submission)
     return submission
+
+
+async def list_feedback_submissions(session: AsyncSession, limit: int = 200) -> list[FeedbackSubmission]:
+    result = await session.scalars(
+        select(FeedbackSubmission)
+        .options(selectinload(FeedbackSubmission.customer))
+        .order_by(FeedbackSubmission.id.desc())
+        .limit(limit)
+    )
+    return list(result.all())
 
 
 async def update_feedback_submission(
@@ -62,7 +72,11 @@ async def update_feedback_submission(
 
 
 async def get_feedback_submission(session: AsyncSession, submission_id: int) -> FeedbackSubmission | None:
-    result = await session.execute(select(FeedbackSubmission).where(FeedbackSubmission.id == submission_id))
+    result = await session.execute(
+        select(FeedbackSubmission)
+        .options(selectinload(FeedbackSubmission.customer))
+        .where(FeedbackSubmission.id == submission_id)
+    )
     return result.scalar_one_or_none()
 
 
