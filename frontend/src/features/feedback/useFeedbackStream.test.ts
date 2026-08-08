@@ -34,6 +34,29 @@ describe("useFeedbackStream", () => {
     expect(result.current.events).toContain('{"summary": "ok"}')
   })
 
+  it("transitions to error on a malformed status payload", () => {
+    vi.stubGlobal("EventSource", MockEventSource as unknown as typeof EventSource)
+    const { result } = renderHook(() => useFeedbackStream(3))
+
+    act(() => {
+      MockEventSource.instances[0].emit("status", "not json")
+    })
+
+    expect(result.current.state).toBe("error")
+  })
+
+  it("transitions to error and records data on a server-sent error event", () => {
+    vi.stubGlobal("EventSource", MockEventSource as unknown as typeof EventSource)
+    const { result } = renderHook(() => useFeedbackStream(4))
+
+    act(() => {
+      MockEventSource.instances[0].emit("error", "LLM provider unavailable")
+    })
+
+    expect(result.current.state).toBe("error")
+    expect(result.current.events).toContain("LLM provider unavailable")
+  })
+
   it("does nothing when submissionId is null", () => {
     vi.stubGlobal("EventSource", MockEventSource as unknown as typeof EventSource)
     const { result } = renderHook(() => useFeedbackStream(null))

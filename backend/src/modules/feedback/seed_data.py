@@ -1,10 +1,45 @@
+from typing import TypedDict
+
 from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from src.modules.feedback.embeddings import embed_text
-from src.modules.feedback.models import Customer, CsGuideline, CustomerOrder, CustomerTicket, Policy
+from src.modules.feedback.models import (
+    CsGuideline,
+    Customer,
+    CustomerOrder,
+    CustomerTicket,
+    Policy,
+)
 
-CUSTOMERS = [
+
+class OrderData(TypedDict):
+    product_name: str
+    amount_usd: float
+
+
+class CustomerData(TypedDict):
+    id: int
+    email: str
+    tier: str
+    tenure_months: int
+    tickets: list[str]
+    orders: list[OrderData]
+
+
+class PolicyData(TypedDict):
+    id: int
+    title: str
+    content: str
+
+
+class GuidelineData(TypedDict):
+    id: int
+    category: str
+    content: str
+
+
+CUSTOMERS: list[CustomerData] = [
     {
         "id": 1, "email": "amy.chen@example.com", "tier": "gold", "tenure_months": 36,
         "tickets": ["Late delivery on order #4821, resolved with partial refund"],
@@ -32,7 +67,7 @@ CUSTOMERS = [
     },
 ]
 
-POLICIES = [
+POLICIES: list[PolicyData] = [
     {"id": 1, "title": "Refund Policy", "content": "Customers on paid plans may request a full refund within 14 days of purchase. Refunds after 14 days are issued at 50% for billing errors only."},
     {"id": 2, "title": "SLA Policy", "content": "Gold tier customers receive a first response within 4 business hours. Silver tier within 12 hours. Free tier within 48 hours."},
     {"id": 3, "title": "Escalation Policy", "content": "Any report of data loss, security concern, or abusive language must be escalated to the engineering or trust-and-safety team immediately, regardless of customer tier."},
@@ -40,7 +75,7 @@ POLICIES = [
     {"id": 5, "title": "Churn Retention Policy", "content": "Customers indicating intent to cancel due to price should be offered the next tier down or a 20% loyalty discount for 3 months before cancellation is processed."},
 ]
 
-CS_GUIDELINES = [
+CS_GUIDELINES: list[GuidelineData] = [
     {"id": 1, "category": "billing_complaint", "content": "For billing complaints: verify the charge against the payment processor log, check the Refund Policy and Billing Dispute Policy, then issue a refund or explain the charge."},
     {"id": 2, "category": "bug_report", "content": "For bug reports: capture reproduction steps, check for existing known issues, and route to engineering if reproducible; log-only if a duplicate of a known issue."},
     {"id": 3, "category": "feature_request", "content": "For feature requests: log the request with customer tier and tenure for prioritization signal; no direct action required unless it blocks a paying customer's workflow."},
@@ -51,7 +86,7 @@ CS_GUIDELINES = [
 
 async def seed(session: AsyncSession) -> None:
     existing_count = await session.scalar(select(func.count()).select_from(Customer))
-    if existing_count > 0:
+    if existing_count:
         return
 
     for customer_data in CUSTOMERS:

@@ -10,6 +10,8 @@ from src.modules.feedback.service import FeedbackService
 
 router = APIRouter(prefix="/feedback", tags=["feedback"])
 
+MAX_UPLOAD_BYTES = 10 * 1024 * 1024  # 10 MB
+
 
 class ReviewRequest(BaseModel):
     type: str
@@ -30,14 +32,16 @@ async def submit_feedback(
     customer_id: Annotated[int | None, Form()] = None,
     channel: Annotated[str, Form()] = "email",
     text: Annotated[str, Form()] = "",
-    files: Annotated[list[UploadFile], File()] = [],
+    files: Annotated[list[UploadFile], File()] = [],  # noqa: B006 - FastAPI never mutates this default
 ) -> dict:
     parsed_files: list[tuple[str, str, bytes]] = []
     for upload in files:
         mime_type = upload.content_type or "application/octet-stream"
         if not validate_mime_type(mime_type):
             raise HTTPException(status_code=400, detail=f"unsupported file type: {mime_type}")
-        content = await upload.read()
+        content = await upload.read(MAX_UPLOAD_BYTES + 1)
+        if len(content) > MAX_UPLOAD_BYTES:
+            raise HTTPException(status_code=413, detail=f"file exceeds {MAX_UPLOAD_BYTES} byte limit")
         parsed_files.append((upload.filename or "file", mime_type, content))
     return await service.create(customer_id, channel, text, parsed_files)
 
@@ -78,4 +82,5 @@ async def get_attachment_content(submission_id: int, attachment_id: int, service
     if result is None:
         raise HTTPException(status_code=404, detail="not found")
     content, mime_type = result
-    return Response(content=content, media_type=mime_type)
+    headers = {"Content-Disposition": "attachment"} if not mime_type.startswith("image/") else None
+    return Response(content=content, media_type=mime_type, headers=headers)

@@ -1,7 +1,7 @@
-import sqlalchemy as sa
 import pytest
+import sqlalchemy as sa
 
-from src.modules.feedback.models import Customer, Policy, CsGuideline
+from src.modules.feedback.models import CsGuideline, Customer, Policy
 from src.modules.feedback.seed_data import seed
 
 

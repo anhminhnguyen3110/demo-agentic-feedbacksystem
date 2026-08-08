@@ -1,4 +1,5 @@
 import json
+import uuid
 
 from langfuse.decorators import langfuse_context, observe
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -7,6 +8,13 @@ from src.infrastructure import storage
 from src.modules.feedback import attachments as attachments_mod
 from src.modules.feedback import crud
 from src.modules.feedback.agent.orchestrator import build_agent
+
+
+def _to_json(data) -> str:
+    try:
+        return json.dumps(data)
+    except TypeError:
+        return json.dumps(str(data))
 
 
 class FeedbackService:
@@ -19,7 +27,7 @@ class FeedbackService:
     ) -> dict:
         submission = await crud.create_feedback_submission(self.session, customer_id, channel, text)
         for filename, mime_type, content in files:
-            object_key = f"{submission.id}/{filename}"
+            object_key = f"{submission.id}/{uuid.uuid4()}"
             storage.put_object(object_key, content, mime_type)
             extracted_text = attachments_mod.extract_text(mime_type, content)
             await crud.create_attachment(self.session, submission.id, filename, mime_type, object_key, extracted_text)
@@ -51,18 +59,24 @@ class FeedbackService:
         agent, captured_reports, captured_classifications = build_agent(session=self.session, checkpointer=self.checkpointer)
         config = {"configurable": {"thread_id": str(submission_id)}}
 
-        async for chunk in agent.astream(
-            {"messages": [{"role": "user", "content": content_blocks}]},
-            config=config,
-            stream_mode=["messages", "updates"],
-            version="v2",
-        ):
-            if chunk["type"] == "updates" and "__interrupt__" in chunk["data"]:
-                submission.status = "awaiting_review"
-                await self.session.commit()
-                yield "event: interrupt\ndata: {}\n\n"
-                return
-            yield f"event: {chunk['type']}\ndata: {json.dumps(str(chunk['data']))}\n\n"
+        try:
+            async for mode, data in agent.astream(
+                {"messages": [{"role": "user", "content": content_blocks}]},
+                config=config,
+                stream_mode=["messages", "updates"],
+                version="v2",
+            ):
+                if mode == "updates" and "__interrupt__" in data:
+                    submission.status = "awaiting_review"
+                    await self.session.commit()
+                    yield "event: interrupt\ndata: {}\n\n"
+                    return
+                yield f"event: {mode}\ndata: {_to_json(data)}\n\n"
+        except Exception as exc:  # noqa: BLE001 - any agent/LLM failure must mark the submission failed
+            submission.status = "failed"
+            await self.session.commit()
+            yield f"event: error\ndata: {_to_json({'error': str(exc)})}\n\n"
+            return
 
         if captured_reports:
             await crud.update_feedback_submission(
@@ -90,7 +104,12 @@ class FeedbackService:
 
         agent, captured_reports, captured_classifications = build_agent(session=self.session, checkpointer=self.checkpointer)
         config = {"configurable": {"thread_id": str(submission_id)}}
-        await agent.ainvoke(Command(resume={"decisions": [decision]}), config=config, version="v2")
+        try:
+            await agent.ainvoke(Command(resume={"decisions": [decision]}), config=config, version="v2")
+        except Exception as exc:  # noqa: BLE001 - any agent/LLM failure must mark the submission failed
+            submission.status = "failed"
+            await self.session.commit()
+            return {"id": submission.id, "status": submission.status, "error": str(exc)}
 
         if captured_reports:
             status = "rejected" if decision.get("type") == "reject" else "completed"

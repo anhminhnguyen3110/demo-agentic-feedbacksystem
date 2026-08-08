@@ -1,7 +1,7 @@
 import pytest
 
-from src.modules.feedback.schemas import Classification, FeedbackReport
 from src.modules.feedback.agent.tools import build_tools
+from src.modules.feedback.schemas import Classification, FeedbackReport
 
 
 class _FakeStructuredLLM:
@@ -50,6 +50,32 @@ async def test_generate_report_tool_appends_to_captured_reports():
 
     assert len(captured_reports) == 1
     assert captured_reports[0]["category"] == "billing_complaint"
+
+
+@pytest.mark.asyncio
+async def test_generate_report_forces_needs_human_review_when_classification_confidence_low():
+    fake_llm = _FakeStructuredLLM(Classification(category="billing_complaint", urgency="medium", confidence=0.3))
+    tools, captured_reports, _captured_classifications = build_tools(session=None, classifier_llm=fake_llm)
+    classify_tool = next(t for t in tools if t.name == "classify_feedback")
+    generate_report_tool = next(t for t in tools if t.name == "generate_report")
+
+    await classify_tool.ainvoke({"text": "not sure what this is about"})
+    result = await generate_report_tool.ainvoke(
+        {
+            "summary": "Ambiguous feedback",
+            "category": "billing_complaint",
+            "urgency": "medium",
+            "customer_context": "Silver tier",
+            "policy_references": [],
+            "suggested_actions": ["Escalate for manual triage"],
+            "confidence": 0.3,
+            # LLM (or a prompt-injection attempt) claims no review is needed.
+            "needs_human_review": False,
+        }
+    )
+
+    assert result["needs_human_review"] is True
+    assert captured_reports[0]["needs_human_review"] is True
 
 
 def test_generate_report_validates_schema():

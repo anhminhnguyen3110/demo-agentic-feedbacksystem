@@ -16,14 +16,28 @@ export function useFeedbackStream(submissionId: number | null) {
     source.addEventListener("messages", (e) => setEvents((prev) => [...prev, e.data]))
     source.addEventListener("interrupt", () => setState("awaiting_review"))
     source.addEventListener("status", (e) => {
-      const data = JSON.parse(e.data) as { status: string }
-      setState(data.status === "awaiting_review" ? "awaiting_review" : "done")
+      try {
+        const data = JSON.parse(e.data) as { status: string }
+        setState(data.status === "awaiting_review" ? "awaiting_review" : "done")
+      } catch {
+        setState("error")
+      }
     })
     source.addEventListener("done", (e) => {
       setEvents((prev) => [...prev, e.data])
       setState("done")
     })
-    source.onerror = () => setState("error")
+    // The server sends named "error" events on real failures (MessageEvent, has `data`);
+    // the browser also dispatches a plain "error" event on transient connection drops that
+    // it auto-retries (no `data`) — only the former, or a permanently closed connection, is fatal.
+    source.addEventListener("error", (e) => {
+      if ("data" in e) {
+        setEvents((prev) => [...prev, (e as MessageEvent).data])
+        setState("error")
+      } else if (source.readyState === EventSource.CLOSED) {
+        setState("error")
+      }
+    })
 
     return () => source.close()
   }, [submissionId])

@@ -2,7 +2,13 @@ from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import selectinload
 
-from src.modules.feedback.models import Attachment, Customer, CsGuideline, FeedbackSubmission, Policy
+from src.modules.feedback.models import (
+    Attachment,
+    CsGuideline,
+    Customer,
+    FeedbackSubmission,
+    Policy,
+)
 
 
 async def get_customer_profile(session: AsyncSession, customer_id: int) -> Customer | None:

@@ -1,4 +1,3 @@
-import json
 
 import pytest
 from httpx import ASGITransport, AsyncClient
@@ -19,8 +18,8 @@ class _FakeAgent:
     async def astream(self, *args, **kwargs):
         self.astream_calls += 1
         self._captured_classifications.append({"category": "billing_complaint", "urgency": "medium", "confidence": 0.9})
-        yield {"type": "updates", "data": {"model": {"messages": []}}}
-        yield {"type": "updates", "data": {"__interrupt__": [{"value": {"action_requests": []}}]}}
+        yield "updates", {"model": {"messages": []}}
+        yield "updates", {"__interrupt__": [{"value": {"action_requests": []}}]}
 
     async def ainvoke(self, *args, **kwargs):
         self.ainvoke_calls += 1
@@ -37,6 +36,20 @@ class _FakeAgent:
             }
         )
         return {"messages": []}
+
+
+class _FailingAgent:
+    async def astream(self, *args, **kwargs):
+        raise RuntimeError("LLM provider unavailable")
+        yield  # pragma: no cover - makes this an async generator
+
+
+@pytest.fixture
+def patch_failing_agent(monkeypatch):
+    def _build_agent(session, checkpointer, llm=None):
+        return _FailingAgent(), [], []
+
+    monkeypatch.setattr("src.modules.feedback.service.build_agent", _build_agent)
 
 
 @pytest.fixture
@@ -100,6 +113,25 @@ async def test_submit_stream_review_flow(client, db_session, patch_agent):
 
     missing_response = await client.get("/api/v1/feedback/999999")
     assert missing_response.status_code == 404
+
+
+@pytest.mark.asyncio
+async def test_stream_marks_submission_failed_when_agent_raises(client, db_session, patch_failing_agent):
+    await seed(db_session)
+
+    submit_response = await client.post(
+        "/api/v1/feedback",
+        data={"customer_id": "3", "channel": "email", "text": "I was charged twice"},
+    )
+    submission_id = submit_response.json()["id"]
+
+    async with client.stream("GET", f"/api/v1/feedback/{submission_id}/stream") as stream_response:
+        assert stream_response.status_code == 200
+        chunks = [chunk async for chunk in stream_response.aiter_text()]
+    assert any("event: error" in chunk for chunk in chunks)
+
+    get_response = await client.get(f"/api/v1/feedback/{submission_id}")
+    assert get_response.json()["status"] == "failed"
 
 
 @pytest.mark.asyncio

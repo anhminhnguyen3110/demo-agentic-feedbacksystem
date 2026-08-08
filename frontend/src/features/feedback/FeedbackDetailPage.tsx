@@ -12,33 +12,58 @@ import { useFeedbackStream } from "./useFeedbackStream"
 
 export default function FeedbackDetailPage() {
   const { id } = useParams<{ id: string }>()
-  const submissionId = id ? Number(id) : null
+  const parsedId = id ? Number(id) : null
+  const submissionId = parsedId !== null && Number.isInteger(parsedId) ? parsedId : null
   const { state } = useFeedbackStream(submissionId)
   const [attachments, setAttachments] = useState<Attachment[]>([])
   const [result, setResult] = useState<FeedbackDetail | null>(null)
   const [reviewing, setReviewing] = useState(false)
+  const [error, setError] = useState<string | null>(null)
 
   useEffect(() => {
     if (submissionId === null) return
-    getFeedback(submissionId).then(setResult).catch(() => {})
-    listAttachments(submissionId).then(setAttachments).catch(() => setAttachments([]))
+    let cancelled = false
+    setError(null)
+    getFeedback(submissionId)
+      .then((detail) => {
+        if (!cancelled) setResult(detail)
+      })
+      .catch((err) => {
+        if (!cancelled) setError(err instanceof Error ? err.message : "failed to load feedback")
+      })
+    listAttachments(submissionId).then((rows) => {
+      if (!cancelled) setAttachments(rows)
+    }).catch(() => {
+      if (!cancelled) setAttachments([])
+    })
+    return () => {
+      cancelled = true
+    }
   }, [submissionId])
 
   async function decide(type: "approve" | "reject") {
     if (submissionId === null) return
     setReviewing(true)
+    setError(null)
     try {
       const detail = await reviewFeedback(submissionId, { type })
       setResult(detail)
+    } catch (err) {
+      setError(err instanceof Error ? err.message : "failed to submit review")
     } finally {
       setReviewing(false)
     }
+  }
+
+  if (submissionId === null) {
+    return <div className="max-w-2xl mx-auto">Feedback not found.</div>
   }
 
   return (
     <div className="max-w-2xl mx-auto space-y-6">
       <h1 className="text-2xl font-bold">Feedback #{submissionId}</h1>
       <p className="text-sm text-gray-600">Status: {result?.report ? result.status : state}</p>
+      {error && <p className="text-sm text-red-600">{error}</p>}
 
       {attachments.length > 0 && (
         <div>

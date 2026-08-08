@@ -86,4 +86,39 @@ describe("FeedbackDetailPage", () => {
 
     expect(await screen.findByText(/already handled/i)).toBeInTheDocument()
   })
+
+  it("shows an error message when the submission cannot be loaded", async () => {
+    vi.stubGlobal("EventSource", MockEventSource as unknown as typeof EventSource)
+    const { getFeedback } = await import("../../api/client")
+    vi.mocked(getFeedback).mockRejectedValue(new Error("not found"))
+
+    renderAt("999")
+
+    expect(await screen.findByText(/not found/i)).toBeInTheDocument()
+  })
+
+  it("shows an error message when submitting a review decision fails", async () => {
+    vi.stubGlobal("EventSource", MockEventSource as unknown as typeof EventSource)
+    vi.mocked(reviewFeedback).mockRejectedValue(new Error("review failed"))
+
+    renderAt("42")
+
+    await waitFor(() => expect(MockEventSource.instances).toHaveLength(1))
+    MockEventSource.instances[0].emit("interrupt", "{}")
+
+    const approveButton = await screen.findByRole("button", { name: /approve/i })
+    const user = userEvent.setup()
+    await user.click(approveButton)
+
+    expect(await screen.findByText(/review failed/i)).toBeInTheDocument()
+  })
+
+  it("renders a not-found state for a non-numeric id instead of opening a doomed stream", () => {
+    vi.stubGlobal("EventSource", MockEventSource as unknown as typeof EventSource)
+
+    renderAt("abc")
+
+    expect(screen.getByText(/not found/i)).toBeInTheDocument()
+    expect(MockEventSource.instances).toHaveLength(0)
+  })
 })
