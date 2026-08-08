@@ -12,3 +12,7 @@ build/
 frontend/vite.config.js
 frontend/vite.config.d.ts
 e2e/output/
+.claude/
+*.docx
+Technical Assessment.pdf
+frontend-design.zip

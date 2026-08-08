@@ -1,8 +1,18 @@
 # Agentic Customer Feedback System
 
+**Submitted by**: minha · **Date**: 2026-08-09
+
 An end-to-end AI Agent system for processing customer feedback: automated classification,
 tool-assisted context gathering (RAG via pgvector), a real human-in-the-loop pause on the
 consequential tools, a DB write tool for committing the decision, and real-time SSE streaming.
+
+## AI assistance disclosure
+
+Built with Claude Code (Anthropic) as a pair-programming agent: architecture and diffs were
+reviewed and directed by me, and Claude wrote/edited code, tests, and docs under that direction,
+including finding and fixing real bugs (e.g. an agent run that died on client disconnect, a
+foreign-key constraint that 500'd on the assessment's own missing-customer-record scenario) via
+live verification against the running stack rather than static review alone.
 
 ## Documentation
 

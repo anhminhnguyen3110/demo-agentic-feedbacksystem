@@ -32,12 +32,12 @@ def post(path: str, data: dict | None = None, form: dict | None = None) -> dict:
             f"{BASE}{path}", data=json.dumps(data or {}).encode(), method="POST",
             headers={"Content-Type": "application/json"},
         )
-    with urllib.request.urlopen(req, timeout=60) as resp:
+    with urllib.request.urlopen(req, timeout=1800) as resp:
         return json.load(resp)
 
 
 def get(path: str) -> dict:
-    with urllib.request.urlopen(f"{BASE}{path}", timeout=60) as resp:
+    with urllib.request.urlopen(f"{BASE}{path}", timeout=1800) as resp:
         return json.load(resp)
 
 
