@@ -251,7 +251,9 @@ export default function FeedbackDetailPage() {
                 Committed actions
               </div>
               <p className="text-xs text-slate-400">
-                Written to the system of record by the agent, after human approval.
+                {result?.auto_mode
+                  ? "Written to the system of record by the agent, unattended (auto mode)."
+                  : "Written to the system of record by the agent, after human approval."}
               </p>
               {actions.map((action) => (
                 <div
