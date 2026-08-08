@@ -1,11 +1,17 @@
 import pytest
 import pytest_asyncio
 import sqlalchemy as sa
+from httpx import ASGITransport, AsyncClient
 from sqlalchemy.ext.asyncio import async_sessionmaker, create_async_engine
-from testcontainers.postgres import PostgresContainer
+from testcontainers.community.minio import MinioContainer
+from testcontainers.community.postgres import PostgresContainer
 
+from src.infrastructure import storage
 from src.infrastructure.checkpoint import checkpointer_lifespan
 from src.infrastructure.database.base import Base
+from src.infrastructure.database.session import get_session
+from src.infrastructure.dependencies import get_checkpointer
+from src.interfaces.main import app
 
 
 @pytest.fixture(scope="session")
@@ -27,7 +33,36 @@ async def db_session(postgres_container):
     await engine.dispose()
 
 
+@pytest.fixture(scope="session")
+def minio_container():
+    with MinioContainer() as container:
+        yield container
+
+
+@pytest.fixture(autouse=True)
+def _patch_minio_client(minio_container, monkeypatch):
+    monkeypatch.setattr(storage, "_client", minio_container.get_client())
+    monkeypatch.setattr(storage, "_bucket_ensured", False)
+
+
 @pytest_asyncio.fixture
-async def tmp_checkpointer():
-    async with checkpointer_lifespan() as checkpointer:
+async def tmp_checkpointer(postgres_container):
+    conn_string = postgres_container.get_connection_url().replace("+asyncpg", "")
+    async with checkpointer_lifespan(conn_string) as checkpointer:
         yield checkpointer
+
+
+@pytest_asyncio.fixture
+async def client(db_session):
+    async def override_get_session():
+        yield db_session
+
+    async def override_get_checkpointer():
+        return None
+
+    app.dependency_overrides[get_session] = override_get_session
+    app.dependency_overrides[get_checkpointer] = override_get_checkpointer
+    transport = ASGITransport(app=app)
+    async with AsyncClient(transport=transport, base_url="http://test") as ac:
+        yield ac
+    app.dependency_overrides.clear()

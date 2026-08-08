@@ -14,10 +14,13 @@ CONFIDENCE_REVIEW_THRESHOLD = 0.6
 
 
 def build_tools(
-    session: AsyncSession, classifier_llm: BaseChatModel
+    session: AsyncSession,
+    classifier_llm: BaseChatModel,
+    customer_id: int | None = None,
+    known_classification: dict | None = None,
 ) -> tuple[list, list[dict], list[dict]]:
     captured_reports: list[dict] = []
-    captured_classifications: list[dict] = []
+    captured_classifications: list[dict] = [known_classification] if known_classification else []
 
     @tool
     async def classify_feedback(text: str) -> dict:
@@ -37,9 +40,11 @@ def build_tools(
         return result_dict
 
     @tool
-    async def get_customer_profile(customer_id: int) -> dict:
-        """Look up a customer's tier, tenure, and history by customer id."""
-        customer = await with_retries(crud.get_customer_profile, session, customer_id)
+    async def get_customer_profile() -> dict:
+        """Look up the submitting customer's tier, tenure, and history."""
+        if customer_id is None:
+            return {"found": False}
+        customer = await with_retries(crud.get_customer_profile, session, customer_id, session=session)
         if isinstance(customer, dict) and "error" in customer:
             return customer
         if customer is None:
@@ -57,7 +62,7 @@ def build_tools(
     async def get_cs_guidelines(category: str) -> dict:
         """Retrieve the CS workflow guideline text relevant to a feedback category."""
         embedding = await asyncio.to_thread(embed_text, category)
-        guidelines = await with_retries(crud.search_cs_guidelines, session, embedding, top_k=2)
+        guidelines = await with_retries(crud.search_cs_guidelines, session, embedding, top_k=2, session=session)
         if isinstance(guidelines, dict) and "error" in guidelines:
             return guidelines
         if not guidelines:
@@ -68,7 +73,7 @@ def build_tools(
     async def get_policy(query: str) -> dict:
         """Retrieve the company policy text relevant to a feedback category or query."""
         embedding = await asyncio.to_thread(embed_text, query)
-        policies = await with_retries(crud.search_policies, session, embedding, top_k=2)
+        policies = await with_retries(crud.search_policies, session, embedding, top_k=2, session=session)
         if isinstance(policies, dict) and "error" in policies:
             return policies
         if not policies:

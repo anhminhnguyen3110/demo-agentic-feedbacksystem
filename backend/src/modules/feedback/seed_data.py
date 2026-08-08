@@ -1,3 +1,4 @@
+import asyncio
 from typing import TypedDict
 
 from sqlalchemy import func, select
@@ -114,7 +115,7 @@ async def seed(session: AsyncSession) -> None:
                 id=policy["id"],
                 title=policy["title"],
                 content=policy["content"],
-                embedding=embed_text(policy["content"]),
+                embedding=await asyncio.to_thread(embed_text, policy["content"]),
             )
         )
 
@@ -124,7 +125,7 @@ async def seed(session: AsyncSession) -> None:
                 id=guideline["id"],
                 category=guideline["category"],
                 content=guideline["content"],
-                embedding=embed_text(guideline["content"]),
+                embedding=await asyncio.to_thread(embed_text, guideline["content"]),
             )
         )
 

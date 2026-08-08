@@ -6,8 +6,9 @@ from src.infrastructure.checkpoint import checkpointer_lifespan
 
 
 @pytest.mark.asyncio
-async def test_checkpointer_lifespan_yields_working_saver():
-    async with checkpointer_lifespan() as checkpointer:
+async def test_checkpointer_lifespan_yields_working_saver(postgres_container):
+    conn_string = postgres_container.get_connection_url().replace("+asyncpg", "")
+    async with checkpointer_lifespan(conn_string) as checkpointer:
         config = {
             "configurable": {
                 "thread_id": f"test-thread-{uuid.uuid4()}",

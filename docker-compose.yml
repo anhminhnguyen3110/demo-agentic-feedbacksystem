@@ -37,16 +37,19 @@ services:
     env_file: ./backend/.env
     environment:
       POSTGRES_HOST: postgres
+      MINIO_ENDPOINT: minio:9000
     ports:
       - "8000:8000"
     depends_on:
       postgres:
         condition: service_healthy
       minio:
-        condition: service_started
+        condition: service_healthy
 
   frontend:
     build: ./frontend
+    environment:
+      VITE_API_PROXY_TARGET: http://backend:8000
     ports:
       - "5173:5173"
     depends_on:
