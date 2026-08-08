@@ -174,6 +174,97 @@ async def _execute_agent_run(
             _broadcast(submission_id, None)  # sentinel: tells every subscriber to stop waiting
 
 
+async def _execute_review(
+    submission_id: int,
+    decision: dict,
+    checkpointer,
+    store,
+    session_factory: async_sessionmaker[AsyncSession],
+) -> dict:
+    """Same reasoning as _execute_agent_run: resuming through record_action's own
+    interrupt can take minutes, so this must not be cancelled by whatever HTTP request
+    happened to trigger it. Owns its own session and clears its own _RUNNING_TASKS
+    entry - see FeedbackService.review()'s comment for why the caller must not."""
+    async with session_factory() as session:
+        submission = await crud.get_feedback_submission(session, submission_id)
+        if submission is None:
+            _RUNNING_TASKS.pop(submission_id, None)
+            return {"id": submission_id, "status": "failed", "report": None}
+
+        # Captured before the agent runs: a retry-exhausted tool call inside the agent
+        # run may call session.rollback(), which expires every attribute on `submission`
+        # (independent of expire_on_commit) - reading it back afterward without an
+        # explicit refresh would raise MissingGreenlet on a real async engine. Reading
+        # via the submission_id parameter and these snapshots instead of `submission.*`
+        # after the agent call sidesteps that entirely.
+        existing_report = submission.report
+        existing_classification = submission.classification
+
+        try:
+            from langgraph.types import Command
+
+            agent, captured_reports, captured_classifications = build_agent(
+                session=session,
+                checkpointer=checkpointer,
+                customer_id=submission.customer_id,
+                known_classification=submission.classification,
+                submission_id=submission_id,
+                auto_mode=submission.auto_mode,
+                store=store,
+            )
+            config = {"configurable": {"thread_id": str(submission_id)}}
+            try:
+                result = await agent.ainvoke(Command(resume={"decisions": [decision]}), config=config, version="v2")
+            except Exception:
+                logger.exception("review resume failed for submission %s", submission_id)
+                submission.status = "failed"
+                await session.commit()
+                return {"id": submission_id, "status": "failed", "report": existing_report}
+
+            # generate_report and record_action are BOTH gated: approving the report
+            # resumes the graph, which then calls record_action - which pauses again for
+            # its own approval. Each review() call builds a fresh agent, i.e. a fresh,
+            # empty captured_reports/captured_classifications closure (same reason
+            # known_classification exists above) - so the report captured on THIS resume
+            # must be persisted the instant it exists, not only once the chain reaches an
+            # end node, or the next resume's fresh closure has no way to see it.
+            # Confirmed live: the second approval executed record_action correctly (a
+            # real row landed in agent_actions) but the endpoint still reported "failed",
+            # because captured_reports was empty on that resume and the report from the
+            # first resume had never been saved.
+            report = captured_reports[-1] if captured_reports else existing_report
+            classification = captured_classifications[-1] if captured_classifications else existing_classification
+            submission.report = report
+            submission.classification = classification
+
+            # `ainvoke(..., version="v2")` returns a GraphOutput; `.interrupts` is
+            # non-empty exactly when the graph paused again rather than reaching an end
+            # node. Without this check, a second interrupt was silently treated as "completed".
+            if result.interrupts:
+                submission.status = "awaiting_review"
+                await session.commit()
+                return {"id": submission_id, "status": "awaiting_review", "report": report}
+
+            if report is not None:
+                status = "rejected" if decision.get("type") == "reject" else "completed"
+                submission.status = status
+                await session.commit()
+                return {"id": submission_id, "status": status, "report": report}
+
+            if decision.get("type") == "reject":
+                status = "rejected"
+            else:
+                logger.warning(
+                    "review resumed with no report and no pending interrupt for submission %s", submission_id
+                )
+                status = "failed"
+            submission.status = status
+            await session.commit()
+            return {"id": submission_id, "status": status, "report": existing_report}
+        finally:
+            _RUNNING_TASKS.pop(submission_id, None)
+
+
 class FeedbackService:
     def __init__(
         self,
@@ -255,72 +346,36 @@ class FeedbackService:
         if submission.status != "awaiting_review":
             raise SubmissionConflictError(submission.status)
 
-        # Captured before the agent runs: a retry-exhausted tool call inside the agent
-        # run may call session.rollback(), which expires every attribute on `submission`
-        # (independent of expire_on_commit) - reading it back afterward without an
-        # explicit refresh would raise MissingGreenlet on a real async engine. Reading
-        # via the submission_id parameter and these snapshots instead of `submission.*`
-        # after the agent call sidesteps that entirely.
-        existing_report = submission.report
-        existing_classification = submission.classification
+        # Same class of bug as stream_run (see its docstring): resuming through
+        # record_action can take minutes, and awaiting agent.ainvoke() directly inside
+        # this request handler meant a client timeout/disconnect cancelled the resume
+        # mid-flight - confirmed live (this exact review() call, hit by this repo's own
+        # demo-seeding script's 60s client timeout, left the submission "failed" despite
+        # the resume having made further checkpointed progress). Detach it into its own
+        # task with its own session so a cancelled awaiter doesn't cancel the resume.
+        existing = _RUNNING_TASKS.get(submission_id)
+        if existing is not None and not existing.done():
+            raise SubmissionConflictError("awaiting_review")
 
-        from langgraph.types import Command
-
-        agent, captured_reports, captured_classifications = build_agent(
-            session=self.session,
-            checkpointer=self.checkpointer,
-            customer_id=submission.customer_id,
-            known_classification=submission.classification,
-            submission_id=submission_id,
-            auto_mode=submission.auto_mode,
-            store=self.store,
+        assert self.session_factory is not None, "FeedbackService needs a session_factory to run agents"
+        task = asyncio.create_task(
+            _execute_review(submission_id, decision, self.checkpointer, self.store, self.session_factory)
         )
-        config = {"configurable": {"thread_id": str(submission_id)}}
-        try:
-            result = await agent.ainvoke(Command(resume={"decisions": [decision]}), config=config, version="v2")
-        except Exception:
-            logger.exception("review resume failed for submission %s", submission_id)
-            submission.status = "failed"
-            await self.session.commit()
-            return {"id": submission_id, "status": "failed", "report": existing_report}
-
-        # generate_report and record_action are BOTH gated: approving the report resumes
-        # the graph, which then calls record_action - which pauses again for its own
-        # approval. Each review() call builds a fresh agent, i.e. a fresh, empty
-        # captured_reports/captured_classifications closure (same reason known_classification
-        # exists above) - so the report captured on THIS resume must be persisted the
-        # instant it exists, not only once the chain reaches an end node, or the next
-        # resume's fresh closure has no way to see it. Confirmed live: the second
-        # approval executed record_action correctly (a real row landed in agent_actions)
-        # but the endpoint still reported "failed", because captured_reports was empty on
-        # that resume and the report from the first resume had never been saved.
-        report = captured_reports[-1] if captured_reports else existing_report
-        classification = captured_classifications[-1] if captured_classifications else existing_classification
-        submission.report = report
-        submission.classification = classification
-
-        # `ainvoke(..., version="v2")` returns a GraphOutput; `.interrupts` is non-empty
-        # exactly when the graph paused again rather than reaching an end node. Without
-        # this check, a second interrupt was silently treated as "completed".
-        if result.interrupts:
-            submission.status = "awaiting_review"
-            await self.session.commit()
-            return {"id": submission_id, "status": "awaiting_review", "report": report}
-
-        if report is not None:
-            status = "rejected" if decision.get("type") == "reject" else "completed"
-            submission.status = status
-            await self.session.commit()
-            return {"id": submission_id, "status": status, "report": report}
-
-        if decision.get("type") == "reject":
-            status = "rejected"
-        else:
-            logger.warning("review resumed with no report and no pending interrupt for submission %s", submission_id)
-            status = "failed"
-        submission.status = status
-        await self.session.commit()
-        return {"id": submission_id, "status": status, "report": existing_report}
+        _RUNNING_TASKS[submission_id] = task
+        # No try/finally here to clear _RUNNING_TASKS: if this awaiting call is itself
+        # cancelled (the exact failure mode being fixed), a finally here would run and
+        # clear the entry while `task` is still executing, reopening the race a second
+        # concurrent review() call is meant to be blocked by. _execute_review clears its
+        # own entry when it actually finishes.
+        #
+        # asyncio.shield(), not a bare `await task`: Task.cancel() propagates into
+        # whatever the task is *directly* awaiting (it calls `_fut_waiter.cancel()`), so
+        # a plain `await task` here would still let a cancelled caller cancel the resume
+        # right through this await - confirmed by a test that timed out this call and
+        # found the detached task cancelled anyway. shield() is the stdlib primitive for
+        # exactly this: a cancelled caller gets CancelledError here, the shielded task
+        # keeps running.
+        return await asyncio.shield(task)
 
     async def get(self, submission_id: int) -> dict | None:
         submission = await crud.get_feedback_submission(self.session, submission_id)

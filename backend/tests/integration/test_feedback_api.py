@@ -358,3 +358,72 @@ async def test_batch_run_processes_queued_submissions_and_returns_rollup(client,
     list_response = await client.get("/api/v1/feedback")
     statuses = {item["id"]: item["status"] for item in list_response.json()}
     assert all(statuses[i] == "awaiting_review" for i in ids)
+
+
+@pytest.mark.asyncio
+async def test_review_survives_caller_cancellation(client, db_session, postgres_container, patch_agent, monkeypatch):
+    """review() must not be cancelled by whatever HTTP request triggered it - resuming
+    through record_action's own interrupt can take minutes, and a client
+    timeout/disconnect must not corrupt the resume mid-flight. Reproduced live: this
+    repo's own demo-seeding script's 60s client timeout left a submission "failed" while
+    the resume had made further checkpointed progress in the background."""
+    from sqlalchemy.ext.asyncio import async_sessionmaker, create_async_engine
+
+    from src.modules.feedback import service as service_module
+
+    await seed(db_session)
+    submit_response = await client.post(
+        "/api/v1/feedback",
+        data={"customer_id": "3", "channel": "email", "text": "I was charged twice"},
+    )
+    submission_id = submit_response.json()["id"]
+    async with client.stream("GET", f"/api/v1/feedback/{submission_id}/stream") as stream_response:
+        [chunk async for chunk in stream_response.aiter_text()]
+
+    proceed = asyncio.Event()
+    captured_reports: list[dict] = []
+
+    class _SlowFakeAgent:
+        async def ainvoke(self, *args, **kwargs):
+            await proceed.wait()  # simulates the minutes-long real resume
+            captured_reports.append(dict(_REPORT_STUB))
+            return GraphOutput(value={"messages": []}, interrupts=())
+
+    monkeypatch.setattr(
+        "src.modules.feedback.service.build_agent",
+        lambda session, checkpointer, **kwargs: (_SlowFakeAgent(), captured_reports, []),
+    )
+
+    background_engine = create_async_engine(postgres_container.get_connection_url())
+    service = service_module.FeedbackService(
+        db_session, checkpointer=None, store=None,
+        session_factory=async_sessionmaker(background_engine, expire_on_commit=False),
+    )
+    try:
+        with pytest.raises(TimeoutError):
+            await asyncio.wait_for(service.review(submission_id, {"type": "approve"}), timeout=1.0)
+
+        # the caller was cancelled, but the resume must still be running server-side
+        task = service_module._RUNNING_TASKS.get(submission_id)
+        assert task is not None and not task.done()
+
+        proceed.set()
+        result = await task
+        assert result["status"] == "completed"
+
+        detail = await client.get(f"/api/v1/feedback/{submission_id}")
+        assert detail.json()["status"] == "completed"
+    finally:
+        await background_engine.dispose()
+
+
+_REPORT_STUB = {
+    "summary": "s",
+    "category": "billing_complaint",
+    "urgency": "medium",
+    "customer_context": "cc",
+    "policy_references": [],
+    "suggested_actions": [],
+    "confidence": 0.9,
+    "needs_human_review": False,
+}

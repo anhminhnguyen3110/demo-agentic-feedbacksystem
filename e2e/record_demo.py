@@ -1,12 +1,19 @@
-"""Record a demo of the full agentic feedback flow and compress it to a fixed length.
+"""Record a demo of the agentic feedback system and compress it to a fixed length.
 
-Drives the real stack (frontend + backend + agent + LLM) in a real browser, records
-the whole session, then speeds the recording up to exactly TARGET_SECONDS.
+Real LLM calls take 1-3 min each and a full HITL round trip (generate_report AND
+record_action are both gated) can take 15-20+ min end to end - too long to sit and
+wait for live on camera within a 10-minute raw-footage budget. So this script does
+NOT submit-and-wait during recording. Run `python e2e/seed_demo_data.py` first to
+drive real submissions through the live stack (one approved end to end, one left
+awaiting review, one auto-mode) - this script then records a walkthrough of that
+real data: Inbox, a completed run's full trace/report/committed action, a pending
+approval, the submit form, Queue, Dashboard. Everything shown was produced by a real
+run against the real model; only the act of waiting for it is not on camera.
 
+    python e2e/seed_demo_data.py   # ~30-45 min, drives 3 real submissions
     cd backend && uv run python ../e2e/record_demo.py
 
-Requires the stack to be up (`docker compose up -d`) and seeded. ffmpeg comes from
-the `imageio-ffmpeg` wheel, so nothing needs to be installed system-wide.
+ffmpeg comes from the imageio_ffmpeg wheel - nothing installed system-wide.
 """
 
 from __future__ import annotations
@@ -26,9 +33,6 @@ RAW_DIR = OUT_DIR / "raw"
 FINAL_PATH = OUT_DIR / "demo.mp4"
 TARGET_SECONDS = 90.0
 VIEWPORT = {"width": 1440, "height": 900}
-# The agent makes several sequential LLM calls per submission; a run legitimately
-# takes minutes, so UI waits need to be generous rather than flaky-fast.
-AGENT_TIMEOUT_MS = 8 * 60 * 1000
 
 
 def beat(page: Page, seconds: float = 1.5) -> None:
@@ -36,60 +40,42 @@ def beat(page: Page, seconds: float = 1.5) -> None:
     page.wait_for_timeout(int(seconds * 1000))
 
 
-def submit_sample(page: Page, sample_label: str, auto_mode: bool) -> None:
-    page.goto(f"{BASE_URL}/new")
-    page.get_by_role("heading", name="New feedback").wait_for()
-    beat(page)
-
-    page.get_by_role("button", name=re.compile(sample_label, re.I)).click()
-    beat(page)
-
-    if auto_mode:
-        page.locator("#auto_mode").check()
-        beat(page)
-
-    page.get_by_role("button", name=re.compile("run the agent", re.I)).click()
-    page.wait_for_url(re.compile(r"/feedback/\d+"), timeout=60_000)
-
-
-def wait_for_review_or_done(page: Page) -> str:
-    """Wait until the run either pauses for human review or finishes on its own."""
-    approve = page.get_by_role("button", name=re.compile("approve report", re.I))
-    report = page.get_by_text("Feedback report", exact=False)
-    deadline = time.time() + AGENT_TIMEOUT_MS / 1000
-    while time.time() < deadline:
-        if approve.count() > 0:
-            return "awaiting_review"
-        if report.count() > 0:
-            return "completed"
-        page.wait_for_timeout(2000)
-    raise TimeoutError("agent run did not reach review or completion in time")
-
-
 def record(page: Page) -> None:
-    # 1. Inbox - the triage queue a CS officer lands on.
+    # 1. Inbox - the triage queue a CS officer lands on. Real data from seed_demo_data.py:
+    # a completed run, one awaiting review, one auto-mode.
     page.goto(BASE_URL)
     page.get_by_role("heading", name="Inbox").wait_for()
+    beat(page, 3)
+
+    # 2. Open the completed happy-path run: full agent trace, grounded report,
+    # evidence panel, and the action the agent actually committed after approval.
+    page.get_by_text("billed twice", exact=False).first.click()
+    page.get_by_text("Feedback report", exact=False).wait_for(timeout=15_000)
+    beat(page, 2)
+    page.mouse.wheel(0, 500)
+    beat(page, 2)
+    page.mouse.wheel(0, 500)
+    beat(page, 3)
+
+    # 3. Back to inbox, open the item still awaiting review: the pending
+    # approve/reject decision, and the data-gap callout for the unmatched customer id.
+    page.goto(BASE_URL)
+    page.get_by_role("heading", name="Inbox").wait_for()
+    beat(page, 1)
+    page.get_by_text("export button throws", exact=False).first.click()
+    page.get_by_role("button", name=re.compile("approve report", re.I)).wait_for(timeout=15_000)
+    beat(page, 3)
+
+    # 4. New feedback: the form, sample runs sidebar, auto-mode toggle.
+    page.goto(f"{BASE_URL}/new")
+    page.get_by_role("heading", name="New feedback").wait_for()
+    beat(page, 2)
+    page.get_by_role("button", name=re.compile("churn risk", re.I)).click()
+    beat(page, 1)
+    page.locator("#auto_mode").check()
     beat(page, 2)
 
-    # 2. Human-in-the-loop run: submit, watch the agent, approve the report.
-    submit_sample(page, "happy path", auto_mode=False)
-    outcome = wait_for_review_or_done(page)
-    beat(page, 2)
-
-    if outcome == "awaiting_review":
-        page.get_by_role("button", name=re.compile("approve report", re.I)).click()
-        page.get_by_text("Feedback report", exact=False).wait_for(timeout=AGENT_TIMEOUT_MS)
-    beat(page, 3)
-    page.mouse.wheel(0, 600)
-    beat(page, 3)
-
-    # 3. Auto-mode run: no approval step, the agent commits the action itself.
-    submit_sample(page, "missing customer record", auto_mode=True)
-    wait_for_review_or_done(page)
-    beat(page, 3)
-
-    # 4. Untriaged queue and dashboard.
+    # 5. Untriaged queue and dashboard - real aggregate stats over the seeded runs.
     page.goto(f"{BASE_URL}/queue")
     page.get_by_role("heading", name="Untriaged queue").wait_for()
     beat(page, 2)
@@ -100,7 +86,7 @@ def record(page: Page) -> None:
 
     page.goto(BASE_URL)
     page.get_by_role("heading", name="Inbox").wait_for()
-    beat(page, 3)
+    beat(page, 2)
 
 
 def probe_duration(ffmpeg: str, path: Path) -> float:
