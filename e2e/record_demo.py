@@ -45,48 +45,50 @@ def record(page: Page) -> None:
     # a completed run, one awaiting review, one auto-mode.
     page.goto(BASE_URL)
     page.get_by_role("heading", name="Inbox").wait_for()
-    beat(page, 3)
+    beat(page, 7)
 
     # 2. Open the completed happy-path run: full agent trace, grounded report,
     # evidence panel, and the action the agent actually committed after approval.
     page.get_by_text("billed twice", exact=False).first.click()
     page.get_by_text("Feedback report", exact=False).wait_for(timeout=15_000)
-    beat(page, 2)
+    beat(page, 5)
     page.mouse.wheel(0, 500)
-    beat(page, 2)
+    beat(page, 5)
     page.mouse.wheel(0, 500)
-    beat(page, 3)
+    beat(page, 6)
 
     # 3. Back to inbox, open the item still awaiting review: the pending
     # approve/reject decision, and the data-gap callout for the unmatched customer id.
     page.goto(BASE_URL)
     page.get_by_role("heading", name="Inbox").wait_for()
-    beat(page, 1)
+    beat(page, 2)
     page.get_by_text("export button throws", exact=False).first.click()
     page.get_by_role("button", name=re.compile("approve report", re.I)).wait_for(timeout=15_000)
-    beat(page, 3)
+    beat(page, 6)
+    page.mouse.wheel(0, 400)
+    beat(page, 5)
 
     # 4. New feedback: the form, sample runs sidebar, auto-mode toggle.
     page.goto(f"{BASE_URL}/new")
     page.get_by_role("heading", name="New feedback").wait_for()
-    beat(page, 2)
+    beat(page, 4)
     page.get_by_role("button", name=re.compile("churn risk", re.I)).click()
-    beat(page, 1)
+    beat(page, 3)
     page.locator("#auto_mode").check()
-    beat(page, 2)
+    beat(page, 4)
 
     # 5. Untriaged queue and dashboard - real aggregate stats over the seeded runs.
     page.goto(f"{BASE_URL}/queue")
     page.get_by_role("heading", name="Untriaged queue").wait_for()
-    beat(page, 2)
+    beat(page, 5)
 
     page.goto(f"{BASE_URL}/dashboard")
     page.get_by_role("heading", name="Dashboard").wait_for()
-    beat(page, 3)
+    beat(page, 7)
 
     page.goto(BASE_URL)
     page.get_by_role("heading", name="Inbox").wait_for()
-    beat(page, 2)
+    beat(page, 4)
 
 
 def probe_duration(ffmpeg: str, path: Path) -> float:
