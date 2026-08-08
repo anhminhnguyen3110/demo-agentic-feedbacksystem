@@ -131,6 +131,23 @@ async def test_submit_with_empty_file_part_is_not_rejected(client, db_session, p
 
 
 @pytest.mark.asyncio
+async def test_submit_with_nonexistent_customer_id_is_not_a_server_error(client, db_session, patch_agent):
+    """customer_id is the id the SUBMITTER claims, not a verified reference - the
+    assessment explicitly requires handling a submission whose customer_id matches no
+    real customer (get_customer_profile returns found=false). A stray FK constraint on
+    the column previously 500'd on exactly this, before the agent ever got to run -
+    confirmed live, and it's also the frontend's own "missing customer record" sample."""
+    await seed(db_session)
+
+    response = await client.post(
+        "/api/v1/feedback",
+        data={"customer_id": "87", "channel": "web_form", "text": "the export button throws a 500 error"},
+    )
+
+    assert response.status_code == 200, response.json()
+
+
+@pytest.mark.asyncio
 async def test_submit_records_auto_mode_flag(client, db_session, patch_agent):
     await seed(db_session)
 
