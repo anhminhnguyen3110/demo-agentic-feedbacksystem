@@ -66,8 +66,8 @@ export default function UntriagedQueuePage() {
         <div>
           <h1 className="text-2xl font-bold text-slate-900">Untriaged queue</h1>
           <p className="mt-1 max-w-2xl text-sm text-slate-500">
-            Submissions that arrived through the channels and have not been through the agent yet. Pick the ones to
-            run — the agent triages them one after another and the rollup lands underneath.
+            Submissions that arrived through the channels and have not been through the agent yet. Pick the ones to run
+            — the agent triages them one after another and the rollup lands underneath.
           </p>
         </div>
         <button

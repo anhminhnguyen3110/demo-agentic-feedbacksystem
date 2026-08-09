@@ -93,6 +93,35 @@ describe("FeedbackDetailPage", () => {
     expect(await screen.findByText(/done/i)).toBeInTheDocument()
   })
 
+  it("shows an approve-action control for the second HITL gate (record_action), not just the first", async () => {
+    vi.stubGlobal("EventSource", MockEventSource as unknown as typeof EventSource)
+    const { getFeedback } = await import("../../api/client")
+    vi.mocked(getFeedback).mockResolvedValue(
+      baseDetail({
+        status: "awaiting_review",
+        report: {
+          summary: "already drafted",
+          category: "billing_complaint",
+          urgency: "medium",
+          customer_context: "x",
+          policy_references: [],
+          suggested_actions: [],
+          confidence: 0.9,
+          needs_human_review: false,
+        },
+      }),
+    )
+    vi.mocked(reviewFeedback).mockResolvedValue(baseDetail({ status: "completed" }))
+
+    renderAt("44")
+
+    const approveButton = await screen.findByRole("button", { name: /approve action/i })
+    const user = userEvent.setup()
+    await user.click(approveButton)
+
+    await waitFor(() => expect(reviewFeedback).toHaveBeenCalledWith(44, { type: "approve" }))
+  })
+
   it("shows the report on a fresh page load if the submission was already completed earlier", async () => {
     vi.stubGlobal("EventSource", MockEventSource as unknown as typeof EventSource)
     const { getFeedback } = await import("../../api/client")

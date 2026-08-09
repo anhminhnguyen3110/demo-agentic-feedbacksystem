@@ -1,7 +1,17 @@
 import { useOutletContext } from "react-router-dom"
 import { LayoutContext } from "../../components/Layout"
 
-function StatCard({ label, value, hint, valueClassName }: { label: string; value: string; hint: string; valueClassName?: string }) {
+function StatCard({
+  label,
+  value,
+  hint,
+  valueClassName,
+}: {
+  label: string
+  value: string
+  hint: string
+  valueClassName?: string
+}) {
   return (
     <div className="rounded-xl border border-slate-200 bg-white p-4">
       <div className="text-xs font-semibold uppercase tracking-wide text-slate-400">{label}</div>
@@ -96,11 +106,15 @@ export default function DashboardPage() {
         <div className="space-y-3 rounded-xl border border-slate-200 bg-white p-4">
           <h2 className="font-semibold text-slate-900">Urgency</h2>
           {Object.entries(urgencyCounts).map(([label, count]) => (
-            <BreakdownBar key={label} label={label} count={count} max={maxUrgency} color={URGENCY_COLOR[label] ?? "bg-slate-400"} />
+            <BreakdownBar
+              key={label}
+              label={label}
+              count={count}
+              max={maxUrgency}
+              color={URGENCY_COLOR[label] ?? "bg-slate-400"}
+            />
           ))}
-          <p className="pt-2 text-xs text-slate-400">
-            Abuse and data-loss reports are forced high regardless of tier.
-          </p>
+          <p className="pt-2 text-xs text-slate-400">Abuse and data-loss reports are forced high regardless of tier.</p>
         </div>
         <div className="space-y-3 rounded-xl border border-slate-200 bg-white p-4">
           <h2 className="font-semibold text-slate-900">Confidence</h2>
@@ -114,8 +128,8 @@ export default function DashboardPage() {
             />
           ))}
           <p className="pt-2 text-xs text-slate-400">
-            Anything below 0.60 is routed to a human automatically — {confidenceBuckets["below 0.60"]} report(s)
-            flagged so far.
+            Anything below 0.60 is routed to a human automatically — {confidenceBuckets["below 0.60"]} report(s) flagged
+            so far.
           </p>
         </div>
       </div>

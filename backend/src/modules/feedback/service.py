@@ -53,11 +53,62 @@ class SubmissionConflictError(Exception):
         super().__init__(f"submission is not awaiting review (status={status})")
 
 
+def _is_ai_message_chunk(message_chunk) -> bool:
+    """stream_mode="messages" streams every message added to state (AIMessageChunk
+    token deltas, but also completed HumanMessage/ToolMessage additions as one full
+    chunk each) - only the model's own turn belongs in the "reasoning" trace line."""
+    return getattr(message_chunk, "type", None) == "ai"
+
+
+def _extract_token_text(message_chunk) -> str:
+    """Pull the readable text out of a LangChain message(-like) object. `content` is
+    either a plain string or a list of content blocks (text/tool_use/...) - only the
+    text parts are readable to a human watching the trace."""
+    content = getattr(message_chunk, "content", None)
+    if isinstance(content, str):
+        return content
+    if isinstance(content, list):
+        return "".join(block.get("text", "") for block in content if isinstance(block, dict))
+    return ""
+
+
+def _message_to_json_safe(message) -> dict:
+    """Turn a LangChain message object (AIMessage, ToolMessage, ...) into a small,
+    JSON-safe, human-readable dict instead of dumping its Python repr (id,
+    response_metadata, raw tool_call ids, ...) into the client-visible trace."""
+    result: dict = {"role": type(message).__name__, "content": _extract_token_text(message)}
+    tool_calls = getattr(message, "tool_calls", None)
+    if tool_calls:
+        result["tool_calls"] = [{"name": tc.get("name"), "args": tc.get("args")} for tc in tool_calls if isinstance(tc, dict)]
+    return result
+
+
+def _json_default(obj):
+    if hasattr(obj, "content") or hasattr(obj, "tool_calls"):
+        return _message_to_json_safe(obj)
+    return str(obj)
+
+
 def _to_json(data) -> str:
+    """Broadcasting an update straight from LangGraph can carry LangChain message
+    objects (AIMessage, ToolMessage) nested inside plain dicts/lists - not natively
+    JSON-serializable. `default=_json_default` reformats just those objects instead of
+    falling back to Python's repr for the whole payload."""
     try:
-        return json.dumps(data)
+        return json.dumps(data, default=_json_default)
     except TypeError:
         return json.dumps(str(data))
+
+
+def _is_middleware_bookkeeping(data) -> bool:
+    """True for updates-mode events whose only key is a `*Middleware.*` hook (skills/
+    memory loading, patch-tool-calls housekeeping, the HITL after_model check on a
+    turn with no gated tool call, ...). These are internal plumbing the CS officer
+    doesn't need to see - the real graph nodes are named "model" and "tools"."""
+    if not isinstance(data, dict) or len(data) != 1:
+        return False
+    key = next(iter(data))
+    return "middleware" in key.lower()
 
 
 def _submission_to_dict(submission: FeedbackSubmission) -> dict:
@@ -136,6 +187,27 @@ async def _execute_agent_run(
                         await session.commit()
                         _broadcast(submission_id, "event: interrupt\ndata: {}\n\n")
                         return
+                    if mode == "messages":
+                        message_chunk = data[0] if isinstance(data, (list, tuple)) and data else None
+                        # stream_mode="messages" streams every message added to state, not
+                        # just the model's own token deltas - a completed ToolMessage comes
+                        # through here too, as one full chunk. That's the "response" the
+                        # "tools" node update already reports below; forwarding it here as
+                        # well double-shows it, unlabeled, mixed into the model's reasoning.
+                        if not _is_ai_message_chunk(message_chunk):
+                            continue
+                        text = _extract_token_text(message_chunk)
+                        if not text:
+                            continue
+                        _broadcast(submission_id, f"event: messages\ndata: {_to_json({'text': text})}\n\n")
+                        continue
+                    if mode == "updates" and _is_middleware_bookkeeping(data):
+                        # Middleware setup/teardown hooks (skills/memory loading, the
+                        # HITL after-model check on turns with no gated tool call, ...)
+                        # are internal plumbing, not agent work - the trace should only
+                        # show reasoning (the "messages" tokens above), tool calls, and
+                        # tool responses (the "model"/"tools" node updates below).
+                        continue
                     _broadcast(submission_id, f"event: {mode}\ndata: {_to_json(data)}\n\n")
             except Exception:
                 logger.exception("agent run failed for submission %s", submission_id)
