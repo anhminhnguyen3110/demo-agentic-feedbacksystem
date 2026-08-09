@@ -21,7 +21,7 @@ export default function FeedbackDetailPage() {
   const { id } = useParams<{ id: string }>()
   const parsedId = id ? Number(id) : null
   const submissionId = parsedId !== null && Number.isInteger(parsedId) ? parsedId : null
-  const { state, events } = useFeedbackStream(submissionId)
+  const { state, events, pendingInterrupt, clearPendingInterrupt, syncStatus } = useFeedbackStream(submissionId)
   const { refresh } = useOutletContext<LayoutContext>()
   const [attachments, setAttachments] = useState<Attachment[]>([])
   const [actions, setActions] = useState<AgentAction[]>([])
@@ -30,17 +30,22 @@ export default function FeedbackDetailPage() {
   const [note, setNote] = useState("")
   const [error, setError] = useState<string | null>(null)
 
+  async function reloadSubmission(id: number, shouldApply: () => boolean = () => true): Promise<FeedbackDetail> {
+    const detail = await getFeedback(id)
+    if (shouldApply()) {
+      setResult(detail)
+      setActions(await listAgentActions(id).catch(() => []))
+    }
+    return detail
+  }
+
   useEffect(() => {
     if (submissionId === null) return
     let cancelled = false
     setError(null)
-    getFeedback(submissionId)
-      .then((detail) => {
-        if (!cancelled) setResult(detail)
-      })
-      .catch((err) => {
-        if (!cancelled) setError(err instanceof Error ? err.message : "failed to load feedback")
-      })
+    reloadSubmission(submissionId, () => !cancelled).catch((err) => {
+      if (!cancelled) setError(err instanceof Error ? err.message : "failed to load feedback")
+    })
     listAttachments(submissionId)
       .then((rows) => {
         if (!cancelled) setAttachments(rows)
@@ -48,18 +53,9 @@ export default function FeedbackDetailPage() {
       .catch(() => {
         if (!cancelled) setAttachments([])
       })
-    listAgentActions(submissionId)
-      .then((rows) => {
-        if (!cancelled) setActions(rows)
-      })
-      .catch(() => {
-        if (!cancelled) setActions([])
-      })
     return () => {
       cancelled = true
     }
-    // re-fetch once the stream reaches a terminal state, so the report/status show
-    // up without a manual reload
   }, [submissionId, state])
 
   useEffect(() => {
@@ -67,13 +63,16 @@ export default function FeedbackDetailPage() {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [state])
 
-  async function decide(type: "approve" | "reject") {
+  async function decide(type: "approve" | "reject" | "respond") {
     if (submissionId === null || reviewing) return
     setReviewing(true)
     setError(null)
     try {
-      const detail = await reviewFeedback(submissionId, { type, message: note || undefined })
-      setResult(detail)
+      await reviewFeedback(submissionId, { type, message: note || undefined })
+      clearPendingInterrupt()
+      const detail = await reloadSubmission(submissionId)
+      syncStatus(detail.status)
+      setNote("")
       refresh()
     } catch (err) {
       setError(err instanceof Error ? err.message : "failed to submit review")
@@ -86,17 +85,11 @@ export default function FeedbackDetailPage() {
     return <div className="mx-auto max-w-3xl">Feedback not found.</div>
   }
 
-  // The live SSE state is more current than the last fetched `result` (e.g. the
-  // interrupt event fires before a refetch completes), so it wins whenever it
-  // reflects a real terminal/paused status; otherwise fall back to the fetched one.
   const liveStatus = state !== "idle" && state !== "streaming" && state !== "error" ? state : null
   const status = liveStatus ?? result?.status ?? "processing"
   const report = result?.report ?? null
-  // Two distinct HITL gates share the same "awaiting_review" status: the first pause is
-  // generate_report (no report persisted yet), the second is record_action (report already
-  // persisted, but no action committed yet). Both need an Approve control, not just the first.
-  const pendingGate =
-    status !== "awaiting_review" ? null : !report ? "generate_report" : actions.length === 0 ? "record_action" : null
+  const pendingInterruptInfo = status === "awaiting_review" ? pendingInterrupt ?? result?.pending_interrupt ?? null : null
+  const pendingGate = pendingInterruptInfo?.tool ?? null
   const awaitingDecision = pendingGate !== null
 
   return (
@@ -204,7 +197,41 @@ export default function FeedbackDetailPage() {
             </div>
           )}
 
-          {awaitingDecision && (
+          {awaitingDecision && pendingGate === "ask_customer_question" && (
+            <div className="rounded-xl border border-amber-300 bg-amber-50 p-4">
+              <div className="text-xs font-semibold uppercase tracking-wide text-amber-700">Human in the loop</div>
+              <h3 className="mt-1 font-semibold text-slate-900">The agent needs more detail from the customer</h3>
+              <p className="mt-1 text-sm text-slate-600">
+                {String(pendingInterruptInfo?.args?.question ?? "The feedback is too vague to classify confidently.")}
+              </p>
+              <textarea
+                value={note}
+                onChange={(e) => setNote(e.target.value)}
+                placeholder="Type the customer's answer here"
+                rows={3}
+                className="mt-3 w-full rounded-lg border border-slate-300 px-3 py-2 text-sm"
+              />
+              <div className="mt-3 flex items-center gap-3">
+                <button
+                  onClick={() => decide("respond")}
+                  disabled={reviewing || !note}
+                  className="rounded-lg bg-blue-600 px-4 py-2 text-sm font-semibold text-white disabled:opacity-50"
+                >
+                  Submit answer
+                </button>
+                <button
+                  onClick={() => decide("reject")}
+                  disabled={reviewing}
+                  className="rounded-lg border border-rose-300 px-4 py-2 text-sm font-semibold text-rose-600 disabled:opacity-50"
+                >
+                  Skip - proceed without an answer
+                </button>
+                {reviewing && <span className="text-xs text-slate-400">Resuming the paused agent run…</span>}
+              </div>
+            </div>
+          )}
+
+          {awaitingDecision && pendingGate !== "ask_customer_question" && (
             <div className="rounded-xl border border-amber-300 bg-amber-50 p-4">
               <div className="text-xs font-semibold uppercase tracking-wide text-amber-700">Human in the loop</div>
               <h3 className="mt-1 font-semibold text-slate-900">Your decision before anything is actioned</h3>
@@ -295,8 +322,8 @@ function Stat({ label, value, valueClassName }: { label: string; value: string; 
   )
 }
 
-// "SkillsMiddleware.before_agent" -> "Skills middleware · before agent"
 function humanizeKey(key: string): string {
+  if (key === "model") return "Reasoning"
   return key
     .replace(/([a-z0-9])([A-Z])/g, "$1 $2")
     .replace(/[._]/g, " · ")
@@ -315,8 +342,6 @@ function summarizeValue(value: unknown): string {
   return keys.map(humanizeKey).join(", ")
 }
 
-// Only the step's head/label gets a color, per trace type, so different kinds of
-// step (middleware setup vs. a model turn vs. a tool result) stand out at a glance.
 function traceColor(key: string): string {
   if (/humanintheloop/i.test(key)) return "text-amber-700"
   if (/skills/i.test(key)) return "text-purple-700"
@@ -328,9 +353,6 @@ function traceColor(key: string): string {
   return "text-slate-700"
 }
 
-// Pulls the readable message text out of a step's value, whatever shape the node
-// happened to report it in ({content}, or {messages: [{content}]}) - this is what
-// actually needs markdown rendering (model reasoning, file reads, tool results).
 function extractMarkdownBody(value: unknown): string | null {
   if (!value || typeof value !== "object") return null
   const obj = value as Record<string, unknown>
@@ -345,6 +367,14 @@ function extractMarkdownBody(value: unknown): string | null {
   return null
 }
 
+function parseJson(text: string): Record<string, unknown> | null {
+  try {
+    return JSON.parse(text) as Record<string, unknown>
+  } catch {
+    return null
+  }
+}
+
 function TraceStep({ index, entry }: { index: number; entry: TraceEntry }) {
   const number = <span className="text-slate-400">{String(index + 1).padStart(2, "0")}</span>
 
@@ -352,18 +382,17 @@ function TraceStep({ index, entry }: { index: number; entry: TraceEntry }) {
     return (
       <li className="flex gap-3 border-b border-slate-50 pb-2 last:border-0">
         {number}
-        <Markdown text={entry.text} className="min-w-0 flex-1 italic text-slate-500" />
+        <div className="min-w-0 flex-1">
+          <span className="font-medium text-blue-700">Reasoning</span>
+          <Markdown text={entry.text} className="italic text-slate-500" />
+        </div>
       </li>
     )
   }
 
   if (entry.kind === "error") {
-    let message = entry.text
-    try {
-      message = (JSON.parse(entry.text) as { error?: string }).error ?? entry.text
-    } catch {
-      // not JSON, show as-is
-    }
+    const parsed = parseJson(entry.text)
+    const message = (parsed?.error as string | undefined) ?? entry.text
     return (
       <li className="flex gap-3 border-b border-slate-50 pb-2 last:border-0" title={entry.text}>
         {number}
@@ -377,8 +406,8 @@ function TraceStep({ index, entry }: { index: number; entry: TraceEntry }) {
   let detail = ""
   let body: string | null = null
   let tooltip = entry.text
-  try {
-    const parsed = JSON.parse(entry.text) as Record<string, unknown>
+  const parsed = parseJson(entry.text)
+  if (parsed) {
     const [key, value] = Object.entries(parsed)[0] ?? [undefined, undefined]
     if (key) {
       label = humanizeKey(key)
@@ -387,8 +416,6 @@ function TraceStep({ index, entry }: { index: number; entry: TraceEntry }) {
       detail = body ? "" : summarizeValue(value)
       tooltip = JSON.stringify(parsed, null, 2)
     }
-  } catch {
-    // not JSON, show as-is
   }
   return (
     <li className="flex gap-3 border-b border-slate-50 pb-2 last:border-0">

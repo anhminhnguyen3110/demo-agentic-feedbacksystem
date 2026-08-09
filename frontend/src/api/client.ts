@@ -11,6 +11,11 @@ export type FeedbackReport = {
   needs_human_review: boolean
 }
 
+export type PendingInterrupt = {
+  tool: string
+  args: Record<string, unknown>
+}
+
 export type FeedbackDetail = {
   id: number
   status: string
@@ -24,6 +29,7 @@ export type FeedbackDetail = {
   urgency: string | null
   confidence: number | null
   auto_mode: boolean
+  pending_interrupt: PendingInterrupt | null
 }
 
 export type AgentAction = {
@@ -47,7 +53,7 @@ export type Attachment = {
 }
 
 export type ReviewDecision = {
-  type: "approve" | "edit" | "reject"
+  type: "approve" | "edit" | "reject" | "respond"
   edited_action?: { name: string; args: Record<string, unknown> }
   message?: string
 }

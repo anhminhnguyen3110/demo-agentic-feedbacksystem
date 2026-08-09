@@ -106,7 +106,7 @@ export default function SubmitFeedbackPage() {
               <span>
                 {file
                   ? file.name
-                  : "Screenshots (PNG, JPEG) or a PDF — images go to the model, PDFs are text-extracted"}
+                  : "Screenshots (PNG, JPEG) or a PDF — both are read into text before the agent sees them"}
               </span>
               <input
                 id="evidence"

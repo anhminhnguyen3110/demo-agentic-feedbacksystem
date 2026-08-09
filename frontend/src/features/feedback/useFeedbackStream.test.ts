@@ -22,6 +22,36 @@ describe("useFeedbackStream", () => {
     expect(result.current.state).toBe("awaiting_review")
   })
 
+  it("parses which tool is pending from the interrupt event payload", () => {
+    vi.stubGlobal("EventSource", MockEventSource as unknown as typeof EventSource)
+    const { result } = renderHook(() => useFeedbackStream(8))
+
+    act(() => {
+      MockEventSource.instances[0].emit(
+        "interrupt",
+        JSON.stringify({ tool: "ask_customer_question", args: { question: "Which plan?" } }),
+      )
+    })
+
+    expect(result.current.pendingInterrupt).toEqual({ tool: "ask_customer_question", args: { question: "Which plan?" } })
+  })
+
+  it("clears any stale pending interrupt when a fresh submission stream starts", () => {
+    vi.stubGlobal("EventSource", MockEventSource as unknown as typeof EventSource)
+    const { result, rerender } = renderHook(({ id }: { id: number | null }) => useFeedbackStream(id), {
+      initialProps: { id: 9 },
+    })
+
+    act(() => {
+      MockEventSource.instances[0].emit("interrupt", JSON.stringify({ tool: "generate_report", args: {} }))
+    })
+    expect(result.current.pendingInterrupt).not.toBeNull()
+
+    rerender({ id: 10 })
+
+    expect(result.current.pendingInterrupt).toBeNull()
+  })
+
   it("transitions to completed on a done event without duplicating the report as a trace line", () => {
     vi.stubGlobal("EventSource", MockEventSource as unknown as typeof EventSource)
     const { result } = renderHook(() => useFeedbackStream(2))

@@ -22,9 +22,14 @@ class FeedbackReport(BaseModel):
 
 
 class ReviewRequest(BaseModel):
-    type: Literal["approve", "edit", "reject"]
+    type: Literal["approve", "edit", "reject", "respond"]
     edited_action: dict | None = None
     message: str | None = None
+
+
+class PendingInterrupt(BaseModel):
+    tool: str
+    args: dict = Field(default_factory=dict)
 
 
 class FeedbackSubmitResponse(BaseModel):
@@ -45,6 +50,7 @@ class FeedbackDetailResponse(BaseModel):
     urgency: str | None = None
     confidence: float | None = None
     auto_mode: bool = False
+    pending_interrupt: PendingInterrupt | None = None
 
 
 class AgentActionResponse(BaseModel):

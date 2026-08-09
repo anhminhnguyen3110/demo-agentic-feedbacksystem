@@ -6,6 +6,24 @@ An end-to-end AI Agent system for processing customer feedback: automated classi
 tool-assisted context gathering (RAG via pgvector), a real human-in-the-loop pause on the
 consequential tools, a DB write tool for committing the decision, and real-time SSE streaming.
 
+## How it works
+
+```mermaid
+graph LR
+    start(["feedback text + attachments"]) --> classify["classify_feedback"]
+    classify -.->|too vague| hitl0{"HITL: clarify?"}
+    hitl0 -.-> classify
+    classify --> ctx["get_customer_profile /<br/>get_cs_guidelines / get_policy"]
+    ctx --> report["generate_report"]
+    report -.->|gate| hitl1{"HITL: approve report?"}
+    hitl1 -->|approve| action["record_action"]
+    action -.->|gate| hitl2{"HITL: approve action?"}
+    hitl2 -->|approve| done(["completed"])
+```
+
+Full diagrams (system context, data model, sequence, tool flow) in
+[docs/ARCHITECTURE.md](docs/ARCHITECTURE.md).
+
 ## AI assistance disclosure
 
 Built with Claude Code (Anthropic) as a pair-programming agent: architecture and diffs were
@@ -27,7 +45,8 @@ live verification against the running stack rather than static review alone.
 | Customer lookup | `get_customer_profile` — bound server-side to the submission's customer, never LLM-supplied |
 | Write tool | `record_action` — commits refund / escalation / follow-up / log-only to `agent_actions` |
 | Human-in-the-loop | `HumanInTheLoopMiddleware` gates `generate_report` and `record_action` (approve / edit / reject), resumed from a Postgres checkpoint |
-| Auto mode | `auto_mode=true` on submit drops those gates for unattended batch triage |
+| Multi-turn clarification | `ask_customer_question` gates on respond / reject — a human relays the question and the answer, then the run continues |
+| Auto mode | `auto_mode=true` on submit drops the domain gates above for unattended batch triage |
 | Memory | `agent_workspace/AGENTS.md` always-loaded; `/memories/` routed to a durable LangGraph `AsyncPostgresStore` for cross-thread learnings |
 | Skills | `agent_workspace/skills/cs-triage/SKILL.md` — progressive disclosure of the full triage procedure |
 | Context engineering | summarization middleware (history offloading) + a `policy-researcher` subagent for context isolation |

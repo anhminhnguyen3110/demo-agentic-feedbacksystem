@@ -84,8 +84,9 @@ erDiagram
         text text
         json classification
         json report
+        json pending_interrupt
         string status
-        string thread_id
+        boolean auto_mode
     }
     ATTACHMENTS {
         bigint id
@@ -145,33 +146,42 @@ sequenceDiagram
 graph LR
     start(["feedback text + attachments"]) --> skills["Skills middleware:<br/>load /skills/cs-triage/SKILL.md"]
     skills --> classify["classify_feedback"]
+    classify -.->|"low confidence, too vague"| hitl0{"HITL: ask_customer_question?"}
+    hitl0 -.->|respond| classify
+    hitl0 -.->|reject / skip| cust
     classify --> cust["get_customer_profile<br/>(bound server-side, no args)"]
     classify --> guide["get_cs_guidelines<br/>pgvector cosine search"]
     classify --> pol["get_policy<br/>pgvector cosine search<br/>(via policy-researcher subagent)"]
     cust --> report["generate_report"]
     guide --> report
     pol --> report
-    report -.->|interrupt_on, gate 1| hitl1{"HITL: approve report?"}
+    report -.->|interrupt_on, gate 2| hitl1{"HITL: approve report?"}
     hitl1 -->|approve/edit| action["record_action<br/>(issue_refund / escalate_* /<br/>follow_up / log_only)"]
     hitl1 -->|reject| rejected(["logged, no action"])
-    action -.->|interrupt_on, gate 2| hitl2{"HITL: approve action?"}
+    action -.->|interrupt_on, gate 3| hitl2{"HITL: approve action?"}
     hitl2 -->|approve| done(["completed, action committed"])
     hitl2 -->|reject| rejected
 ```
 
-Both HITL gates are skipped when `auto_mode=true`; the shell `execute` tool stays
-human-gated regardless of `auto_mode` (see `orchestrator.py::ALWAYS_REVIEWED_TOOLS`).
+All three HITL gates are skipped when `auto_mode=true`, except the shell `execute`
+tool, which stays human-gated regardless (see `orchestrator.py::ALWAYS_REVIEWED_TOOLS`).
+
+`edit` is a real decision the API/middleware accept end-to-end (`ReviewRequest.type`,
+`HumanInTheLoopMiddleware`'s `allowed_decisions`) — the demo UI currently renders
+controls for `approve`/`reject`(/`respond` on the clarification gate) only, no
+edited-args form yet.
 
 ### Agent tools and capabilities
 
 | Tool / capability | Source | Gated? |
 |---|---|---|
 | `classify_feedback` | LLM structured-output call | No |
+| `ask_customer_question` | Relays one question to the customer for a targeted answer | **Yes** (`respond`/`reject`) |
 | `get_customer_profile` | Postgres, bound to the submission's `customer_id` server-side — the LLM cannot pass an arbitrary id | No |
 | `get_cs_guidelines` | Postgres + pgvector, cosine similarity over embedded CS guideline text | No |
 | `get_policy` | Postgres + pgvector, cosine similarity over embedded policy text; delegated to the `policy-researcher` subagent for context isolation | No |
-| `generate_report` | LLM structured-output call | **Yes** (`interrupt_on`) |
-| `record_action` | Postgres write (`agent_actions` table) | **Yes** (`interrupt_on`) |
+| `generate_report` | LLM structured-output call | **Yes** (`approve`/`edit`/`reject`) |
+| `record_action` | Postgres write (`agent_actions` table) | **Yes** (`approve`/`edit`/`reject`) |
 | `execute` (shell) | deepagents built-in | **Yes**, always, even in `auto_mode` |
 | Skills (`read_file`) | deepagents `FilesystemBackend`, `/skills/cs-triage/SKILL.md` loaded on demand | No |
 | Long-term memory | deepagents `StoreBackend` + `AsyncPostgresStore`, `/memories/customer_<id>.md`, namespaced per customer | Writes confined to `/memories/**` (`FilesystemPermission`) |

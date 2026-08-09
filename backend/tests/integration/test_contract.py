@@ -1,15 +1,8 @@
-"""Contract tests: play the API exactly as frontend/src/api/client.ts consumes it and
-assert response shapes match the TypeScript types field-for-field (exact key sets, not
-just "the fields I expect are present"). Business logic is covered elsewhere
-(test_feedback_api.py); this file only exists to catch backend/frontend contract drift.
-"""
-
 import pytest
 from langgraph.pregel.main import GraphOutput
 
 from src.modules.feedback.seed_data import seed
 
-# Mirrors frontend/src/api/client.ts
 SUBMIT_RESPONSE_KEYS = {"id", "status"}
 FEEDBACK_DETAIL_KEYS = {
     "id",
@@ -24,6 +17,7 @@ FEEDBACK_DETAIL_KEYS = {
     "urgency",
     "confidence",
     "auto_mode",
+    "pending_interrupt",
 }
 AGENT_ACTION_KEYS = {"id", "action_type", "detail", "policy_reference", "created_at"}
 FEEDBACK_REPORT_KEYS = {
@@ -70,9 +64,6 @@ class _FakeAgent:
     async def ainvoke(self, *args, **kwargs):
         if self._produce_report_on_resume:
             self._captured_reports.append(dict(_REPORT))
-        # record_action is gated exactly like generate_report: approving the report can
-        # resume straight into a second interrupt, which review() must not mistake for
-        # "done" - see GraphOutput.interrupts, the real contract for ainvoke(version="v2").
         interrupts = ("record_action-pending",) if self._pause_again_on_resume else ()
         return GraphOutput(value={"messages": []}, interrupts=interrupts)
 
@@ -103,8 +94,6 @@ def patch_reject_agent(monkeypatch):
 
 @pytest.fixture
 def patch_agent_with_pending_action(monkeypatch):
-    """generate_report and record_action are both HITL-gated; approving the report can
-    resume the graph straight into record_action's own interrupt."""
     _patch_agent(monkeypatch, produce_report_on_resume=True, pause_again_on_resume=True)
 
 
@@ -158,14 +147,6 @@ async def test_contract_happy_path_approve(client, db_session, patch_approve_age
 async def test_contract_approving_report_can_pause_again_for_record_action(
     client, db_session, patch_agent_with_pending_action
 ):
-    """generate_report and record_action are both gated. Approving the first must not be
-    mistaken for "done" if the resumed run immediately pauses again at the second - this
-    was confirmed live: a second real approval executed record_action correctly (a row
-    landed in agent_actions) but the endpoint still reported "failed", because each
-    review() call builds a fresh agent closure and the report captured on the first
-    resume was never persisted, so the second resume's empty closure looked like a
-    no-op reject. The report itself must already be visible at this pause too - the
-    officer approving record_action should see what they already signed off on."""
     await seed(db_session)
     submission_id = await _submit(client)
     await _stream_to_interrupt(client, submission_id)
@@ -176,8 +157,6 @@ async def test_contract_approving_report_can_pause_again_for_record_action(
     assert body["status"] == "awaiting_review"
     assert body["report"] == _REPORT
 
-    # and the submission is actually still reviewable, not stuck, with the report
-    # persisted where a second review() call (a fresh agent closure) can find it
     detail = (await client.get(f"/api/v1/feedback/{submission_id}")).json()
     assert detail["status"] == "awaiting_review"
     assert detail["report"] == _REPORT
@@ -185,11 +164,6 @@ async def test_contract_approving_report_can_pause_again_for_record_action(
 
 @pytest.mark.asyncio
 async def test_contract_second_approval_completes_using_the_persisted_report(client, db_session, monkeypatch):
-    """Continuation of the chained-interrupt scenario above: once the run pauses again at
-    record_action, a second approval that reaches a real end node (no more interrupts, and
-    this resume's own fresh closure produces no new report - record_action isn't
-    generate_report) must still complete using the report persisted by the first
-    approval, not treat the empty closure as "no report -> reject/fail"."""
     await seed(db_session)
     submission_id = await _submit(client)
 
@@ -208,9 +182,6 @@ async def test_contract_second_approval_completes_using_the_persisted_report(cli
 
 @pytest.mark.asyncio
 async def test_contract_reject_path_report_key_present_but_null(client, db_session, patch_reject_agent):
-    """review() must always return a "report" key (never omit it) - the frontend
-    type is `FeedbackReport | null`, so an absent key would deserialize as
-    `undefined`, not `null`, and break a strict `"report" in body` check."""
     await seed(db_session)
     submission_id = await _submit(client)
     await _stream_to_interrupt(client, submission_id)

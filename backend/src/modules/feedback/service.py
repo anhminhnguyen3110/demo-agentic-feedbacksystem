@@ -15,16 +15,6 @@ from src.modules.feedback.models import FeedbackSubmission
 
 logger = logging.getLogger(__name__)
 
-# The agent run must outlive the SSE connection that started it: closing a browser tab,
-# navigating away, or a proxy idle-timeout all cancel the HTTP request's async generator,
-# and a run cancelled mid-tool-call leaves a dangling tool_call in the checkpoint that
-# deepagents' PatchToolCallsMiddleware then "cancels" and retries forever on every
-# reconnect - confirmed live, not theoretical (a browser navigating away mid-run got a
-# submission stuck retrying the same tool call indefinitely). So the run is a detached
-# asyncio.Task keyed by submission_id, and stream_run() is just one of possibly several
-# live SSE readers subscribed to its output via a fan-out queue; closing a connection
-# only drops that one subscriber. No replay-on-reconnect - a client that reconnects
-# mid-run sees events from that point on, same as it always could.
 _RUNNING_TASKS: dict[int, asyncio.Task] = {}
 _SUBSCRIBERS: dict[int, list[asyncio.Queue]] = {}
 
@@ -55,16 +45,10 @@ class SubmissionConflictError(Exception):
 
 
 def _is_ai_message_chunk(message_chunk) -> bool:
-    """stream_mode="messages" streams every message added to state (AIMessageChunk
-    token deltas, but also completed HumanMessage/ToolMessage additions as one full
-    chunk each) - only the model's own turn belongs in the "reasoning" trace line."""
     return getattr(message_chunk, "type", None) == "ai"
 
 
 def _extract_token_text(message_chunk) -> str:
-    """Pull the readable text out of a LangChain message(-like) object. `content` is
-    either a plain string or a list of content blocks (text/tool_use/...) - only the
-    text parts are readable to a human watching the trace."""
     content = getattr(message_chunk, "content", None)
     if isinstance(content, str):
         return content
@@ -74,9 +58,6 @@ def _extract_token_text(message_chunk) -> str:
 
 
 def _message_to_json_safe(message) -> dict:
-    """Turn a LangChain message object (AIMessage, ToolMessage, ...) into a small,
-    JSON-safe, human-readable dict instead of dumping its Python repr (id,
-    response_metadata, raw tool_call ids, ...) into the client-visible trace."""
     result: dict = {"role": type(message).__name__, "content": _extract_token_text(message)}
     tool_calls = getattr(message, "tool_calls", None)
     if tool_calls:
@@ -91,21 +72,33 @@ def _json_default(obj):
 
 
 def _to_json(data) -> str:
-    """Broadcasting an update straight from LangGraph can carry LangChain message
-    objects (AIMessage, ToolMessage) nested inside plain dicts/lists - not natively
-    JSON-serializable. `default=_json_default` reformats just those objects instead of
-    falling back to Python's repr for the whole payload."""
     try:
         return json.dumps(data, default=_json_default)
     except TypeError:
         return json.dumps(str(data))
 
 
+def _extract_pending_interrupt(data) -> dict | None:
+    interrupts = data.get("__interrupt__") if isinstance(data, dict) else None
+    if not interrupts:
+        return None
+    first_interrupt = interrupts[0]
+    if hasattr(first_interrupt, "value"):
+        value = first_interrupt.value
+    elif isinstance(first_interrupt, dict):
+        value = first_interrupt.get("value")
+    else:
+        return None
+    action_requests = value.get("action_requests") if isinstance(value, dict) else None
+    if not action_requests:
+        return None
+    first_request = action_requests[0]
+    if not isinstance(first_request, dict):
+        return None
+    return {"tool": first_request.get("name"), "args": first_request.get("args", {})}
+
+
 def _is_middleware_bookkeeping(data) -> bool:
-    """True for updates-mode events whose only key is a `*Middleware.*` hook (skills/
-    memory loading, patch-tool-calls housekeeping, the HITL after_model check on a
-    turn with no gated tool call, ...). These are internal plumbing the CS officer
-    doesn't need to see - the real graph nodes are named "model" and "tools"."""
     if not isinstance(data, dict) or len(data) != 1:
         return False
     key = next(iter(data))
@@ -127,6 +120,7 @@ def _submission_to_dict(submission: FeedbackSubmission) -> dict:
         "confidence": classification.get("confidence"),
         "report": submission.report,
         "auto_mode": submission.auto_mode,
+        "pending_interrupt": submission.pending_interrupt,
     }
 
 
@@ -136,12 +130,9 @@ async def _execute_agent_run(
     store,
     session_factory: async_sessionmaker[AsyncSession],
 ) -> None:
-    """Runs to a terminal state (awaiting_review / completed / failed) regardless of
-    whether any SSE client is still listening. Owns its own DB session, independent of
-    whatever request happened to start it - see the module docstring above."""
     async with session_factory() as session:
         submission = await crud.get_feedback_submission(session, submission_id)
-        if submission is None:  # deleted out from under us; nothing to do
+        if submission is None:
             _broadcast(submission_id, None)
             return
         try:
@@ -149,9 +140,6 @@ async def _execute_agent_run(
                 submission.status = "processing"
                 await session.commit()
 
-            # Every attachment (image or PDF/text) is reduced to text at upload time
-            # (see FeedbackService.create) - the main agent model has no vision
-            # support, so it never sees a raw image content block.
             rows = await crud.get_attachments_for_submission(session, submission_id)
             content_blocks = [{"type": "text", "text": submission.text}]
             for row in rows:
@@ -175,26 +163,19 @@ async def _execute_agent_run(
                     stream_mode=["messages", "updates"],
                     version="v2",
                 ):
-                    # version="v2" with a list stream_mode yields dicts
-                    # ({"type", "ns", "data"[, "interrupts"]}), not (mode, data) tuples -
-                    # confirmed against a live run; the installed langgraph source's
-                    # tuple-yielding branch is only taken pre-v2.
                     mode, data = chunk["type"], chunk["data"]
                     if mode == "updates" and "__interrupt__" in data:
+                        pending_interrupt = _extract_pending_interrupt(data)
                         submission.status = "awaiting_review"
                         submission.classification = (
                             captured_classifications[-1] if captured_classifications else None
                         )
+                        submission.pending_interrupt = pending_interrupt
                         await session.commit()
-                        _broadcast(submission_id, "event: interrupt\ndata: {}\n\n")
+                        _broadcast(submission_id, f"event: interrupt\ndata: {_to_json(pending_interrupt or {})}\n\n")
                         return
                     if mode == "messages":
                         message_chunk = data[0] if isinstance(data, (list, tuple)) and data else None
-                        # stream_mode="messages" streams every message added to state, not
-                        # just the model's own token deltas - a completed ToolMessage comes
-                        # through here too, as one full chunk. That's the "response" the
-                        # "tools" node update already reports below; forwarding it here as
-                        # well double-shows it, unlabeled, mixed into the model's reasoning.
                         if not _is_ai_message_chunk(message_chunk):
                             continue
                         text = _extract_token_text(message_chunk)
@@ -203,11 +184,6 @@ async def _execute_agent_run(
                         _broadcast(submission_id, f"event: messages\ndata: {_to_json({'text': text})}\n\n")
                         continue
                     if mode == "updates" and _is_middleware_bookkeeping(data):
-                        # Middleware setup/teardown hooks (skills/memory loading, the
-                        # HITL after-model check on turns with no gated tool call, ...)
-                        # are internal plumbing, not agent work - the trace should only
-                        # show reasoning (the "messages" tokens above), tool calls, and
-                        # tool responses (the "model"/"tools" node updates below).
                         continue
                     _broadcast(submission_id, f"event: {mode}\ndata: {_to_json(data)}\n\n")
             except Exception:
@@ -219,12 +195,6 @@ async def _execute_agent_run(
                 )
                 return
 
-            # A retry-exhausted tool call inside the agent run (record_action, the
-            # retrieval tools) rolls back this session on failure, which expires every
-            # attribute on `submission`. Every branch below only WRITES to it (safe on an
-            # expired instance) or reads through update_feedback_submission's explicit
-            # refresh - never re-reads `submission.*` directly. Keep it that way, or a
-            # stray read here raises MissingGreenlet on a real async engine.
             if captured_reports:
                 await crud.update_feedback_submission(
                     session,
@@ -244,7 +214,7 @@ async def _execute_agent_run(
                 )
         finally:
             _RUNNING_TASKS.pop(submission_id, None)
-            _broadcast(submission_id, None)  # sentinel: tells every subscriber to stop waiting
+            _broadcast(submission_id, None)
 
 
 async def _execute_review(
@@ -254,22 +224,12 @@ async def _execute_review(
     store,
     session_factory: async_sessionmaker[AsyncSession],
 ) -> dict:
-    """Same reasoning as _execute_agent_run: resuming through record_action's own
-    interrupt can take minutes, so this must not be cancelled by whatever HTTP request
-    happened to trigger it. Owns its own session and clears its own _RUNNING_TASKS
-    entry - see FeedbackService.review()'s comment for why the caller must not."""
     async with session_factory() as session:
         submission = await crud.get_feedback_submission(session, submission_id)
         if submission is None:
             _RUNNING_TASKS.pop(submission_id, None)
             return {"id": submission_id, "status": "failed", "report": None}
 
-        # Captured before the agent runs: a retry-exhausted tool call inside the agent
-        # run may call session.rollback(), which expires every attribute on `submission`
-        # (independent of expire_on_commit) - reading it back afterward without an
-        # explicit refresh would raise MissingGreenlet on a real async engine. Reading
-        # via the submission_id parameter and these snapshots instead of `submission.*`
-        # after the agent call sidesteps that entirely.
         existing_report = submission.report
         existing_classification = submission.classification
 
@@ -294,29 +254,19 @@ async def _execute_review(
                 await session.commit()
                 return {"id": submission_id, "status": "failed", "report": existing_report}
 
-            # generate_report and record_action are BOTH gated: approving the report
-            # resumes the graph, which then calls record_action - which pauses again for
-            # its own approval. Each review() call builds a fresh agent, i.e. a fresh,
-            # empty captured_reports/captured_classifications closure (same reason
-            # known_classification exists above) - so the report captured on THIS resume
-            # must be persisted the instant it exists, not only once the chain reaches an
-            # end node, or the next resume's fresh closure has no way to see it.
-            # Confirmed live: the second approval executed record_action correctly (a
-            # real row landed in agent_actions) but the endpoint still reported "failed",
-            # because captured_reports was empty on that resume and the report from the
-            # first resume had never been saved.
             report = captured_reports[-1] if captured_reports else existing_report
             classification = captured_classifications[-1] if captured_classifications else existing_classification
             submission.report = report
             submission.classification = classification
 
-            # `ainvoke(..., version="v2")` returns a GraphOutput; `.interrupts` is
-            # non-empty exactly when the graph paused again rather than reaching an end
-            # node. Without this check, a second interrupt was silently treated as "completed".
             if result.interrupts:
+                pending_interrupt = _extract_pending_interrupt({"__interrupt__": result.interrupts})
                 submission.status = "awaiting_review"
+                submission.pending_interrupt = pending_interrupt
                 await session.commit()
                 return {"id": submission_id, "status": "awaiting_review", "report": report}
+
+            submission.pending_interrupt = None
 
             if report is not None:
                 status = "rejected" if decision.get("type") == "reject" else "completed"
@@ -366,9 +316,6 @@ class FeedbackService:
             object_key = f"{submission.id}/{uuid.uuid4()}"
             await asyncio.to_thread(storage.put_object, object_key, content, mime_type)
             if mime_type in ("image/png", "image/jpeg"):
-                # A vision-capable call, not the pure-function PDF/text extraction
-                # below - runs through with_retries so a transient failure degrades
-                # to "no description" instead of failing the whole upload.
                 described = await with_retries(attachments_mod.describe_image, mime_type, content)
                 extracted_text = None if isinstance(described, dict) else described
             else:
@@ -390,13 +337,6 @@ class FeedbackService:
             yield f"event: status\ndata: {json.dumps({'status': submission.status})}\n\n"
             return
 
-        # Spawn the run as a detached task on first subscriber; a reconnect (browser
-        # retry, duplicate tab, manual reload) while one is already in flight just
-        # attaches another subscriber instead of starting a second agent.astream()
-        # against the same checkpoint thread. See _execute_agent_run's docstring for why
-        # this can't just be inline work in this generator. A real multi-worker
-        # deployment would need this tracked in the DB/a shared queue, not an in-process
-        # dict - only one worker process would ever see a given submission's task.
         existing = _RUNNING_TASKS.get(submission_id)
         if existing is None or existing.done():
             assert self.session_factory is not None, "FeedbackService needs a session_factory to run agents"
@@ -408,7 +348,7 @@ class FeedbackService:
         try:
             while True:
                 event = await queue.get()
-                if event is None:  # sentinel: the run reached a terminal state
+                if event is None:
                     return
                 yield event
         finally:
@@ -426,13 +366,6 @@ class FeedbackService:
         if submission.status != "awaiting_review":
             raise SubmissionConflictError(submission.status)
 
-        # Same class of bug as stream_run (see its docstring): resuming through
-        # record_action can take minutes, and awaiting agent.ainvoke() directly inside
-        # this request handler meant a client timeout/disconnect cancelled the resume
-        # mid-flight - confirmed live (this exact review() call, hit by this repo's own
-        # demo-seeding script's 60s client timeout, left the submission "failed" despite
-        # the resume having made further checkpointed progress). Detach it into its own
-        # task with its own session so a cancelled awaiter doesn't cancel the resume.
         existing = _RUNNING_TASKS.get(submission_id)
         if existing is not None and not existing.done():
             raise SubmissionConflictError("awaiting_review")
@@ -442,19 +375,6 @@ class FeedbackService:
             _execute_review(submission_id, decision, self.checkpointer, self.store, self.session_factory)
         )
         _RUNNING_TASKS[submission_id] = task
-        # No try/finally here to clear _RUNNING_TASKS: if this awaiting call is itself
-        # cancelled (the exact failure mode being fixed), a finally here would run and
-        # clear the entry while `task` is still executing, reopening the race a second
-        # concurrent review() call is meant to be blocked by. _execute_review clears its
-        # own entry when it actually finishes.
-        #
-        # asyncio.shield(), not a bare `await task`: Task.cancel() propagates into
-        # whatever the task is *directly* awaiting (it calls `_fut_waiter.cancel()`), so
-        # a plain `await task` here would still let a cancelled caller cancel the resume
-        # right through this await - confirmed by a test that timed out this call and
-        # found the detached task cancelled anyway. shield() is the stdlib primitive for
-        # exactly this: a cancelled caller gets CancelledError here, the shielded task
-        # keeps running.
         return await asyncio.shield(task)
 
     async def get(self, submission_id: int) -> dict | None:

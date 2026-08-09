@@ -1,10 +1,8 @@
 import { useEffect, useState } from "react"
+import { PendingInterrupt } from "../../api/client"
 
 export type StreamState = "idle" | "streaming" | "awaiting_review" | "completed" | "failed" | "rejected" | "error"
 
-// "step" = a structured updates-mode event (tool/middleware ran); "tokens" = accumulated
-// text from the model's streamed reply, coalesced into one growing entry per turn instead
-// of one entry per token so the trace stays readable.
 export type TraceEntry = { kind: "step" | "tokens" | "error"; text: string }
 
 const KNOWN_STATUSES: StreamState[] = ["awaiting_review", "completed", "failed", "rejected"]
@@ -21,11 +19,13 @@ function extractTokenText(raw: string): string {
 export function useFeedbackStream(submissionId: number | null) {
   const [state, setState] = useState<StreamState>("idle")
   const [events, setEvents] = useState<TraceEntry[]>([])
+  const [pendingInterrupt, setPendingInterrupt] = useState<PendingInterrupt | null>(null)
 
   useEffect(() => {
     if (submissionId === null) return
     setState("streaming")
     setEvents([])
+    setPendingInterrupt(null)
     const source = new EventSource(`/api/v1/feedback/${submissionId}/stream`)
 
     source.addEventListener("updates", (e) => setEvents((prev) => [...prev, { kind: "step", text: e.data }]))
@@ -38,7 +38,15 @@ export function useFeedbackStream(submissionId: number | null) {
         return [...prev, { kind: "tokens", text: token }]
       })
     })
-    source.addEventListener("interrupt", () => setState("awaiting_review"))
+    source.addEventListener("interrupt", (e) => {
+      setState("awaiting_review")
+      try {
+        const data = JSON.parse(e.data) as Partial<PendingInterrupt>
+        setPendingInterrupt(data.tool ? { tool: data.tool, args: data.args ?? {} } : null)
+      } catch {
+        setPendingInterrupt(null)
+      }
+    })
     source.addEventListener("status", (e) => {
       try {
         const data = JSON.parse(e.data) as { status: string }
@@ -47,12 +55,7 @@ export function useFeedbackStream(submissionId: number | null) {
         setState("error")
       }
     })
-    // The final report is rendered from its own "Feedback report" card once fetched -
-    // no need to also duplicate the whole report JSON as a trace line.
     source.addEventListener("done", () => setState("completed"))
-    // The server sends named "error" events on real failures (MessageEvent, has `data`);
-    // the browser also dispatches a plain "error" event on transient connection drops that
-    // it auto-retries (no `data`) — only the former, or a permanently closed connection, is fatal.
     source.addEventListener("error", (e) => {
       if ("data" in e) {
         setEvents((prev) => [...prev, { kind: "error", text: (e as MessageEvent).data }])
@@ -65,5 +68,13 @@ export function useFeedbackStream(submissionId: number | null) {
     return () => source.close()
   }, [submissionId])
 
-  return { state, events }
+  function clearPendingInterrupt(): void {
+    setPendingInterrupt(null)
+  }
+
+  function syncStatus(status: string): void {
+    setState(KNOWN_STATUSES.includes(status as StreamState) ? (status as StreamState) : "error")
+  }
+
+  return { state, events, pendingInterrupt, clearPendingInterrupt, syncStatus }
 }
