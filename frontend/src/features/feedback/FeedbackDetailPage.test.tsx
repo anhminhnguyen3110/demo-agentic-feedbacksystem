@@ -33,6 +33,7 @@ function baseDetail(overrides: Partial<FeedbackDetail>): FeedbackDetail {
     urgency: null,
     confidence: null,
     auto_mode: false,
+    pending_interrupt: null,
     ...overrides,
   }
 }
@@ -83,7 +84,7 @@ describe("FeedbackDetailPage", () => {
     renderAt("42")
 
     await waitFor(() => expect(MockEventSource.instances).toHaveLength(1))
-    MockEventSource.instances[0].emit("interrupt", "{}")
+    MockEventSource.instances[0].emit("interrupt", JSON.stringify({ tool: "generate_report", args: {} }))
 
     const approveButton = await screen.findByRole("button", { name: /approve report/i })
     const user = userEvent.setup()
@@ -99,6 +100,7 @@ describe("FeedbackDetailPage", () => {
     vi.mocked(getFeedback).mockResolvedValue(
       baseDetail({
         status: "awaiting_review",
+        pending_interrupt: { tool: "record_action", args: {} },
         report: {
           summary: "already drafted",
           category: "billing_complaint",
@@ -120,6 +122,32 @@ describe("FeedbackDetailPage", () => {
     await user.click(approveButton)
 
     await waitFor(() => expect(reviewFeedback).toHaveBeenCalledWith(44, { type: "approve" }))
+  })
+
+  it("shows the clarifying question and submits the customer's answer as a respond decision", async () => {
+    vi.stubGlobal("EventSource", MockEventSource as unknown as typeof EventSource)
+    const { getFeedback } = await import("../../api/client")
+    vi.mocked(getFeedback).mockResolvedValue(
+      baseDetail({
+        status: "awaiting_review",
+        pending_interrupt: { tool: "ask_customer_question", args: { question: "Which feature is broken?" } },
+      }),
+    )
+    vi.mocked(reviewFeedback).mockResolvedValue(baseDetail({ status: "processing" }))
+
+    renderAt("45")
+
+    expect(await screen.findByText("Which feature is broken?")).toBeInTheDocument()
+    const submitButton = screen.getByRole("button", { name: /submit answer/i })
+    expect(submitButton).toBeDisabled()
+
+    const user = userEvent.setup()
+    await user.type(screen.getByPlaceholderText(/customer's answer/i), "The export button")
+    await user.click(submitButton)
+
+    await waitFor(() =>
+      expect(reviewFeedback).toHaveBeenCalledWith(45, { type: "respond", message: "The export button" }),
+    )
   })
 
   it("shows the report on a fresh page load if the submission was already completed earlier", async () => {
@@ -163,7 +191,7 @@ describe("FeedbackDetailPage", () => {
     renderAt("42")
 
     await waitFor(() => expect(MockEventSource.instances).toHaveLength(1))
-    MockEventSource.instances[0].emit("interrupt", "{}")
+    MockEventSource.instances[0].emit("interrupt", JSON.stringify({ tool: "generate_report", args: {} }))
 
     const approveButton = await screen.findByRole("button", { name: /approve report/i })
     const user = userEvent.setup()

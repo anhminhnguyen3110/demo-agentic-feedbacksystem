@@ -69,17 +69,12 @@ class FeedbackSubmission(Base, TimestampMixin):
     __tablename__ = "feedback_submissions"
 
     id: Mapped[int] = mapped_column(BigInteger, primary_key=True)
-    # No FK: this is the customer id the SUBMITTER claims, not a verified reference -
-    # the assessment explicitly requires handling the case where it doesn't match any
-    # real customer (get_customer_profile returns found=false). A real FK constraint
-    # here would 500 on exactly that case instead of letting the agent handle it -
-    # confirmed live: submitting the UI's own "missing customer record" sample crashed
-    # with IntegrityError before the agent ever ran.
     customer_id: Mapped[int | None] = mapped_column(BigInteger, nullable=True)
     channel: Mapped[str] = mapped_column(String(50))
     text: Mapped[str] = mapped_column(Text)
     classification: Mapped[dict | None] = mapped_column(JSON, nullable=True)
     report: Mapped[dict | None] = mapped_column(JSON, nullable=True)
+    pending_interrupt: Mapped[dict | None] = mapped_column(JSON, nullable=True)
     status: Mapped[str] = mapped_column(String(50), default="queued")
     auto_mode: Mapped[bool] = mapped_column(Boolean, default=False, server_default=sql_text("false"))
 
@@ -100,9 +95,6 @@ class Attachment(Base, TimestampMixin):
 
 
 class AgentAction(Base, TimestampMixin):
-    """A side-effecting action the agent took on a submission (escalation, refund,
-    log-only). Written by the `record_action` tool, which is HITL-gated."""
-
     __tablename__ = "agent_actions"
 
     id: Mapped[int] = mapped_column(BigInteger, primary_key=True)

@@ -45,6 +45,18 @@ def build_tools(
         return result_dict
 
     @tool
+    async def ask_customer_question(question: str) -> dict:
+        """Ask the customer one targeted follow-up question when their feedback is
+        too vague to classify or act on confidently (no product/feature named, no
+        error, no reproduction detail). A human relays the question and provides the
+        answer; if none is available, proceed with your best-effort classification
+        instead of asking again."""
+        return {
+            "answered": False,
+            "note": "No human was available to relay this question; proceed without an answer.",
+        }
+
+    @tool
     async def get_customer_profile() -> dict:
         """Look up the submitting customer's tier, tenure, and history."""
         if customer_id is None:
@@ -150,6 +162,7 @@ def build_tools(
 
     tools = [
         classify_feedback,
+        ask_customer_question,
         get_customer_profile,
         get_cs_guidelines,
         get_policy,
