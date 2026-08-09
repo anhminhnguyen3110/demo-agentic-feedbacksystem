@@ -4,4 +4,4 @@ RUN pip install --no-cache-dir uv
 COPY pyproject.toml uv.lock ./
 RUN uv sync --no-dev --frozen
 COPY . .
-CMD ["uv", "run", "uvicorn", "src.interfaces.main:app", "--host", "0.0.0.0", "--port", "8000"]
+CMD ["uv", "run", "--no-dev", "uvicorn", "src.interfaces.main:app", "--host", "0.0.0.0", "--port", "8000"]

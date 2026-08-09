@@ -22,7 +22,7 @@ describe("useFeedbackStream", () => {
     expect(result.current.state).toBe("awaiting_review")
   })
 
-  it("transitions to completed on a done event and records it", () => {
+  it("transitions to completed on a done event without duplicating the report as a trace line", () => {
     vi.stubGlobal("EventSource", MockEventSource as unknown as typeof EventSource)
     const { result } = renderHook(() => useFeedbackStream(2))
 
@@ -31,7 +31,31 @@ describe("useFeedbackStream", () => {
     })
 
     expect(result.current.state).toBe("completed")
-    expect(result.current.events).toContain('{"summary": "ok"}')
+    expect(result.current.events).toEqual([])
+  })
+
+  it("records a structured step for an updates event", () => {
+    vi.stubGlobal("EventSource", MockEventSource as unknown as typeof EventSource)
+    const { result } = renderHook(() => useFeedbackStream(6))
+
+    act(() => {
+      MockEventSource.instances[0].emit("updates", '{"classify_feedback": {"category": "billing"}}')
+    })
+
+    expect(result.current.events).toEqual([{ kind: "step", text: '{"classify_feedback": {"category": "billing"}}' }])
+  })
+
+  it("coalesces streamed message tokens into a single growing trace entry", () => {
+    vi.stubGlobal("EventSource", MockEventSource as unknown as typeof EventSource)
+    const { result } = renderHook(() => useFeedbackStream(7))
+
+    act(() => {
+      MockEventSource.instances[0].emit("messages", '{"text": "I"}')
+      MockEventSource.instances[0].emit("messages", '{"text": " will"}')
+      MockEventSource.instances[0].emit("messages", '{"text": " start"}')
+    })
+
+    expect(result.current.events).toEqual([{ kind: "tokens", text: "I will start" }])
   })
 
   it("reflects failed/rejected statuses instead of collapsing them", () => {
@@ -65,7 +89,7 @@ describe("useFeedbackStream", () => {
     })
 
     expect(result.current.state).toBe("error")
-    expect(result.current.events).toContain("LLM provider unavailable")
+    expect(result.current.events).toEqual([{ kind: "error", text: "LLM provider unavailable" }])
   })
 
   it("does nothing when submissionId is null", () => {

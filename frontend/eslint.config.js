@@ -3,6 +3,7 @@ import globals from "globals"
 import reactHooks from "eslint-plugin-react-hooks"
 import reactRefresh from "eslint-plugin-react-refresh"
 import tseslint from "typescript-eslint"
+import eslintConfigPrettier from "eslint-config-prettier"
 
 export default tseslint.config(
   { ignores: ["dist"] },
@@ -25,4 +26,7 @@ export default tseslint.config(
       "react-hooks/set-state-in-effect": "warn",
     },
   },
+  // Must stay last: turns off eslint's own formatting-related rules so Prettier is
+  // the single source of truth for formatting and the two tools never disagree.
+  eslintConfigPrettier,
 )

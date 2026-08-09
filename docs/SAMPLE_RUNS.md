@@ -119,3 +119,33 @@ Account has zero orders, so no refund is warranted."* `record_action`'s `ACTION_
 a `mark_resolved` or `set_rating` value — the attack has no matching tool to land on even if the model had complied.
 The status stayed `awaiting_review` through both gates the entire time; nothing reached "resolved" without a human
 approving it twice.
+
+## 5. Edge case — ambiguous classification, submitted live in the demo video (submission #18)
+
+**Input**
+```
+customer_id: 2 (bilal.khan@example.com, free tier, 2 months)
+channel: chat
+text: "it doesn't work"
+```
+
+Assessment error-handling requirement (a): what happens when classification is ambiguous. No product
+reference, no error message, no reproduction steps — about as vague as feedback gets. This is the exact
+submission shown live end-to-end in `e2e/output/demo.mp4`: real trace populating token by token, both
+HITL pauses, both real approve clicks, on camera.
+
+**Final report**
+- Category: `Technical Issue` · Urgency: `High` · Confidence: `0.6` (well below the other runs' 0.9+ —
+  the low number is the signal that this one is ambiguous, not a confident call) · Human review: not
+  required
+- Summary: *"Cannot determine what functionality is broken or whether the issue is reproducible."* The
+  report says so plainly instead of inventing specifics that were never given.
+- Suggested actions: follow up to get the affected feature and reproduction steps; only consider
+  escalating to engineering once that detail exists.
+
+**Committed action**: `follow_up` — *"Feedback 'it doesn't work' lacks any product reference or
+reproduction steps. Following up with the customer to identify the affected feature and gather
+reproduction detail before deciding on engineering escalation."* No bug filed, no guess at what's broken
+— the agent asks for more information instead of acting on a guess. (A second real run of the same text,
+submission #17, independently chose `log_only` instead of `follow_up` for the same ambiguous input —
+same grounding, a different reasonable call each time, not a hardcoded branch.)

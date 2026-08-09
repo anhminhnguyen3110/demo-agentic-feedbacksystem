@@ -44,8 +44,8 @@ export default function SubmitFeedbackPage() {
     <div className="mx-auto max-w-6xl">
       <h1 className="text-2xl font-bold text-slate-900">New feedback</h1>
       <p className="mt-1 max-w-2xl text-sm text-slate-500">
-        The agent classifies the text, looks up the customer record, the CS guideline for that category and the
-        policies that apply, then drafts a report. Attachments are read into its context.
+        The agent classifies the text, looks up the customer record, the CS guideline for that category and the policies
+        that apply, then drafts a report. Attachments are read into its context.
       </p>
       <div className="mt-6 grid grid-cols-1 gap-6 lg:grid-cols-[1fr_320px]">
         <form onSubmit={handleSubmit} className="space-y-4 rounded-xl border border-slate-200 bg-white p-6">
@@ -128,8 +128,8 @@ export default function SubmitFeedbackPage() {
             <span className="text-sm">
               <span className="font-medium text-slate-800">Auto mode</span>
               <span className="block text-xs text-slate-500">
-                Run unattended — the agent drafts the report and commits the action without pausing
-                for approval. Shell access stays human-gated either way.
+                Run unattended — the agent drafts the report and commits the action without pausing for approval. Shell
+                access stays human-gated either way.
               </span>
             </span>
           </label>

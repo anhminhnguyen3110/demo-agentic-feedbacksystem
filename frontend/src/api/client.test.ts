@@ -22,10 +22,7 @@ describe("submitFeedback", () => {
   })
 
   it("throws when the response is not ok", async () => {
-    vi.stubGlobal(
-      "fetch",
-      vi.fn().mockResolvedValue({ ok: false, text: async () => "unsupported file type" }),
-    )
+    vi.stubGlobal("fetch", vi.fn().mockResolvedValue({ ok: false, text: async () => "unsupported file type" }))
     await expect(submitFeedback(new FormData())).rejects.toThrow("unsupported file type")
   })
 })

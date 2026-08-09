@@ -13,8 +13,9 @@ import {
 import { LayoutContext } from "../../components/Layout"
 import StatusPill from "../../components/StatusPill"
 import ConfidenceBar from "../../components/ConfidenceBar"
+import Markdown from "../../components/Markdown"
 import { relativeTime } from "../../lib/relativeTime"
-import { useFeedbackStream } from "./useFeedbackStream"
+import { TraceEntry, useFeedbackStream } from "./useFeedbackStream"
 
 export default function FeedbackDetailPage() {
   const { id } = useParams<{ id: string }>()
@@ -91,12 +92,20 @@ export default function FeedbackDetailPage() {
   const liveStatus = state !== "idle" && state !== "streaming" && state !== "error" ? state : null
   const status = liveStatus ?? result?.status ?? "processing"
   const report = result?.report ?? null
-  const awaitingDecision = status === "awaiting_review" && !report
+  // Two distinct HITL gates share the same "awaiting_review" status: the first pause is
+  // generate_report (no report persisted yet), the second is record_action (report already
+  // persisted, but no action committed yet). Both need an Approve control, not just the first.
+  const pendingGate =
+    status !== "awaiting_review" ? null : !report ? "generate_report" : actions.length === 0 ? "record_action" : null
+  const awaitingDecision = pendingGate !== null
 
   return (
     <div className="mx-auto max-w-6xl space-y-6">
       <div className="flex items-center gap-3">
-        <Link to="/" className="rounded-lg border border-slate-300 px-3 py-1.5 text-sm text-slate-600 hover:bg-slate-50">
+        <Link
+          to="/"
+          className="rounded-lg border border-slate-300 px-3 py-1.5 text-sm text-slate-600 hover:bg-slate-50"
+        >
           ← Inbox
         </Link>
         <span className="text-sm text-slate-500">
@@ -141,11 +150,11 @@ export default function FeedbackDetailPage() {
           <div className="rounded-xl border border-slate-200 bg-white p-4">
             <div className="mb-3 flex items-center justify-between">
               <h2 className="font-semibold text-slate-900">Agent trace</h2>
-              <span className="text-xs text-slate-400">tool steps only · full detail in Langfuse</span>
+              <span className="text-xs text-slate-400">hover a step for the raw event · full detail in Langfuse</span>
             </div>
             <ol className="space-y-2 text-sm">
-              {events.map((raw, index) => (
-                <TraceStep key={index} index={index} raw={raw} />
+              {events.map((entry, index) => (
+                <TraceStep key={index} index={index} entry={entry} />
               ))}
               {events.length === 0 && <li className="text-slate-400">Waiting for the agent to start…</li>}
             </ol>
@@ -172,11 +181,11 @@ export default function FeedbackDetailPage() {
               <div className="space-y-4 pt-4">
                 <div>
                   <div className="text-xs font-semibold uppercase tracking-wide text-slate-400">Summary</div>
-                  <p className="mt-1 text-sm text-slate-800">{report.summary}</p>
+                  <Markdown text={report.summary} className="mt-1 text-sm text-slate-800" />
                 </div>
                 <div>
                   <div className="text-xs font-semibold uppercase tracking-wide text-slate-400">Customer context</div>
-                  <p className="mt-1 text-sm text-slate-800">{report.customer_context}</p>
+                  <Markdown text={report.customer_context} className="mt-1 text-sm text-slate-800" />
                 </div>
                 <div>
                   <div className="text-xs font-semibold uppercase tracking-wide text-slate-400">
@@ -186,7 +195,7 @@ export default function FeedbackDetailPage() {
                     {report.suggested_actions.map((action, i) => (
                       <li key={i} className="flex gap-2 text-sm text-slate-800">
                         <span className="text-slate-400">{String(i + 1).padStart(2, "0")}</span>
-                        {action}
+                        <Markdown text={action} className="min-w-0 flex-1" />
                       </li>
                     ))}
                   </ol>
@@ -200,7 +209,9 @@ export default function FeedbackDetailPage() {
               <div className="text-xs font-semibold uppercase tracking-wide text-amber-700">Human in the loop</div>
               <h3 className="mt-1 font-semibold text-slate-900">Your decision before anything is actioned</h3>
               <p className="mt-1 text-sm text-slate-600">
-                The run is paused at generate_report. Nothing reaches the customer until you approve.
+                {pendingGate === "generate_report"
+                  ? "The run is paused at generate_report. Nothing reaches the customer until you approve."
+                  : "The report is approved. The run is now paused at record_action — approve to commit it to the system of record."}
               </p>
               <textarea
                 value={note}
@@ -215,7 +226,7 @@ export default function FeedbackDetailPage() {
                   disabled={reviewing}
                   className="rounded-lg bg-blue-600 px-4 py-2 text-sm font-semibold text-white disabled:opacity-50"
                 >
-                  Approve report
+                  {pendingGate === "generate_report" ? "Approve report" : "Approve action"}
                 </button>
                 <button
                   onClick={() => decide("reject")}
@@ -238,7 +249,7 @@ export default function FeedbackDetailPage() {
           {report?.policy_references.length ? (
             report.policy_references.map((ref, i) => (
               <div key={i} className="rounded-lg border border-slate-200 bg-white p-3 text-sm text-slate-700">
-                {ref}
+                <Markdown text={ref} />
               </div>
             ))
           ) : (
@@ -261,7 +272,7 @@ export default function FeedbackDetailPage() {
                   className="rounded-lg border border-emerald-200 bg-emerald-50 p-3 text-sm text-slate-700"
                 >
                   <div className="font-medium text-emerald-800">{action.action_type}</div>
-                  <p className="mt-1">{action.detail}</p>
+                  <Markdown text={action.detail} className="mt-1" />
                   {action.policy_reference && (
                     <p className="mt-1 text-xs text-slate-500">via {action.policy_reference}</p>
                   )}
@@ -284,17 +295,111 @@ function Stat({ label, value, valueClassName }: { label: string; value: string; 
   )
 }
 
-function TraceStep({ index, raw }: { index: number; raw: string }) {
-  let preview = raw
+// "SkillsMiddleware.before_agent" -> "Skills middleware · before agent"
+function humanizeKey(key: string): string {
+  return key
+    .replace(/([a-z0-9])([A-Z])/g, "$1 $2")
+    .replace(/[._]/g, " · ")
+    .replace(/\s+/g, " ")
+    .trim()
+}
+
+function summarizeValue(value: unknown): string {
+  if (value === null || value === undefined) return ""
+  if (typeof value === "string") return value
+  if (typeof value !== "object") return String(value)
+  const obj = value as Record<string, unknown>
+  if (typeof obj.name === "string") return obj.name
+  const keys = Object.keys(obj)
+  if (keys.length === 0) return "done"
+  return keys.map(humanizeKey).join(", ")
+}
+
+// Only the step's head/label gets a color, per trace type, so different kinds of
+// step (middleware setup vs. a model turn vs. a tool result) stand out at a glance.
+function traceColor(key: string): string {
+  if (/humanintheloop/i.test(key)) return "text-amber-700"
+  if (/skills/i.test(key)) return "text-purple-700"
+  if (/memory/i.test(key)) return "text-indigo-700"
+  if (/summar/i.test(key)) return "text-cyan-700"
+  if (/patch/i.test(key)) return "text-slate-400"
+  if (key === "model") return "text-blue-700"
+  if (key === "tools") return "text-emerald-700"
+  return "text-slate-700"
+}
+
+// Pulls the readable message text out of a step's value, whatever shape the node
+// happened to report it in ({content}, or {messages: [{content}]}) - this is what
+// actually needs markdown rendering (model reasoning, file reads, tool results).
+function extractMarkdownBody(value: unknown): string | null {
+  if (!value || typeof value !== "object") return null
+  const obj = value as Record<string, unknown>
+  if (typeof obj.content === "string" && obj.content) return obj.content
+  if (Array.isArray(obj.messages)) {
+    const text = obj.messages
+      .map((m) => (m && typeof m === "object" ? (m as Record<string, unknown>).content : null))
+      .filter((c): c is string => typeof c === "string" && c.length > 0)
+      .join("\n\n")
+    return text || null
+  }
+  return null
+}
+
+function TraceStep({ index, entry }: { index: number; entry: TraceEntry }) {
+  const number = <span className="text-slate-400">{String(index + 1).padStart(2, "0")}</span>
+
+  if (entry.kind === "tokens") {
+    return (
+      <li className="flex gap-3 border-b border-slate-50 pb-2 last:border-0">
+        {number}
+        <Markdown text={entry.text} className="min-w-0 flex-1 italic text-slate-500" />
+      </li>
+    )
+  }
+
+  if (entry.kind === "error") {
+    let message = entry.text
+    try {
+      message = (JSON.parse(entry.text) as { error?: string }).error ?? entry.text
+    } catch {
+      // not JSON, show as-is
+    }
+    return (
+      <li className="flex gap-3 border-b border-slate-50 pb-2 last:border-0" title={entry.text}>
+        {number}
+        <span className="min-w-0 flex-1 text-rose-600">{message}</span>
+      </li>
+    )
+  }
+
+  let label = entry.text
+  let color = "text-slate-700"
+  let detail = ""
+  let body: string | null = null
+  let tooltip = entry.text
   try {
-    preview = JSON.stringify(JSON.parse(raw))
+    const parsed = JSON.parse(entry.text) as Record<string, unknown>
+    const [key, value] = Object.entries(parsed)[0] ?? [undefined, undefined]
+    if (key) {
+      label = humanizeKey(key)
+      color = traceColor(key)
+      body = extractMarkdownBody(value)
+      detail = body ? "" : summarizeValue(value)
+      tooltip = JSON.stringify(parsed, null, 2)
+    }
   } catch {
     // not JSON, show as-is
   }
   return (
     <li className="flex gap-3 border-b border-slate-50 pb-2 last:border-0">
-      <span className="text-slate-400">{String(index + 1).padStart(2, "0")}</span>
-      <span className="min-w-0 flex-1 truncate font-mono text-xs text-slate-600">{preview}</span>
+      {number}
+      <div className="min-w-0 flex-1">
+        <span className={`font-medium ${color}`} title={tooltip}>
+          {label}
+        </span>
+        {detail && <span className="text-slate-400"> — {detail}</span>}
+        {body && <Markdown text={body} className="mt-1 text-slate-600" />}
+      </div>
     </li>
   )
 }

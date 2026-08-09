@@ -29,9 +29,7 @@ function NavItem({ to, label, count }: NavItemProps) {
       <span>{label}</span>
       {count !== undefined && (
         <span
-          className={`rounded-full px-2 py-0.5 text-xs font-semibold ${
-            count > 0 ? "bg-white/20" : "text-slate-400"
-          }`}
+          className={`rounded-full px-2 py-0.5 text-xs font-semibold ${count > 0 ? "bg-white/20" : "text-slate-400"}`}
         >
           {count}
         </span>

@@ -1,17 +1,19 @@
 """Record a demo of the agentic feedback system and compress it to a fixed length.
 
-Real LLM calls take 1-3 min each and a full HITL round trip (generate_report AND
-record_action are both gated) can take 15-20+ min end to end - too long to sit and
-wait for live on camera. So this script does NOT submit-and-wait during recording.
-The 4 submissions in docs/SAMPLE_RUNS.md (#11 happy path, #13 missing-customer edge
-case, #14 auto-mode, #15 prompt-injection edge case) are driven through the live
-stack ahead of time - this script then records a thorough walkthrough of that real
-data: full trace/report/evidence/committed action for all 4, the submit form, Queue,
-Dashboard. Everything shown was produced by a real run against the real model; only
-the act of waiting for each run to finish is not on camera. ~9 min of raw footage,
-sped up to a fixed 90s so it stays legible at speed.
+Opens with a FRESH live submission ("Ambiguous input" sample) and waits, live and
+on camera, for the actual agent run: real trace lines appearing as tool calls
+happen, the generate_report HITL pause, a real Approve click, the record_action
+HITL pause, a second real Approve click, and the completed report + committed
+action. Nothing about that segment is faked or sped past on purpose - the wait_for
+calls block on real DOM state, so however long the live LLM calls actually take is
+exactly what gets recorded (real tool-calling can take 1-3 min per step). After
+that it walks through 4 already-completed submissions from docs/SAMPLE_RUNS.md
+(#11 happy path, #13 missing-customer edge case, #14 auto-mode, #15 prompt-injection
+edge case) plus the submit form, Queue, and Dashboard. Raw footage can run long
+(the live segment alone is unbounded); speed_up() always compresses it down to a
+fixed TARGET_SECONDS (currently under 1 minute) so it stays legible at speed
+regardless of how long the real run took.
 
-    python e2e/seed_demo_data.py   # ~30-45 min, drives 3 real submissions
     cd backend && uv run python ../e2e/record_demo.py
 
 ffmpeg comes from the imageio_ffmpeg wheel - nothing installed system-wide.
@@ -26,13 +28,13 @@ import time
 from pathlib import Path
 
 import imageio_ffmpeg
-from playwright.sync_api import Page, sync_playwright
+from playwright.sync_api import Page, TimeoutError as PlaywrightTimeoutError, sync_playwright
 
 BASE_URL = "http://localhost:5173"
 OUT_DIR = Path(__file__).resolve().parent / "output"
 RAW_DIR = OUT_DIR / "raw"
 FINAL_PATH = OUT_DIR / "demo.mp4"
-TARGET_SECONDS = 90.0
+TARGET_SECONDS = 50.0  # must land under 1 minute after speed-up, regardless of raw length
 VIEWPORT = {"width": 1440, "height": 900}
 
 
@@ -50,6 +52,48 @@ def open_submission(page: Page, text_snippet: str) -> None:
 
 
 def record(page: Page) -> None:
+    # 0. Live run: submit a FRESH item ("Ambiguous input" sample) and watch the actual
+    # agent work end to end on camera - real trace lines as tool calls happen, both HITL
+    # gates, real Approve clicks - before the tour below moves on to already-completed
+    # submissions. The wait_for calls are tied to real DOM state, not fixed sleeps, so
+    # this section takes exactly as long as the live agent run actually takes (real
+    # tool-calling can take 1-3 min per step; there is no cap here).
+    page.goto(f"{BASE_URL}/new")
+    page.get_by_role("heading", name="New feedback").wait_for()
+    beat(page, 5)
+    page.get_by_role("button", name=re.compile("ambiguous input", re.I)).click()
+    beat(page, 4)
+    page.get_by_role("button", name=re.compile("run the agent", re.I)).click()
+    # App auto-navigates to /feedback/{new_id} on submit.
+    page.get_by_text("Agent trace", exact=False).wait_for(timeout=30_000)
+    beat(page, 6)  # shows the "Waiting for the agent to start..." state on camera
+
+    # generate_report HITL gate. This wait_for is the recorded live footage of the
+    # trace populating in real time - no beat() calls until the button actually exists.
+    approve_report = page.get_by_role("button", name=re.compile("approve report", re.I))
+    approve_report.wait_for(timeout=300_000)
+    beat(page, 6)
+    approve_report.click()
+
+    # record_action HITL gate - same reasoning. Both gates are real (frontend fixed to
+    # serve the current pendingGate logic - see FeedbackDetailPage.tsx), so this is
+    # expected to appear, but stay defensive rather than hang the whole recording if a
+    # given live run ever resolves the two tool calls in a single turn.
+    approve_action = page.get_by_role("button", name=re.compile("approve action", re.I))
+    try:
+        approve_action.wait_for(timeout=450_000)
+    except PlaywrightTimeoutError:
+        pass
+    else:
+        beat(page, 6)
+        approve_action.click()
+
+    # "Committed actions" is a plain label div, not an ARIA heading - match by text.
+    page.get_by_text("completed", exact=False).or_(
+        page.get_by_text("Committed actions", exact=False)
+    ).first.wait_for(timeout=450_000)
+    beat(page, 10)  # final state: report + committed action both visible
+
     # 1. Inbox - the triage queue a CS officer lands on. Real data seeded ahead of time:
     # 4 completed submissions covering the happy path and 3 edge cases from SAMPLE_RUNS.md.
     page.goto(BASE_URL)
