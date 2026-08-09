@@ -53,6 +53,7 @@ def build_tools(
         instead of asking again."""
         return {
             "answered": False,
+            "question": question,
             "note": "No human was available to relay this question; proceed without an answer.",
         }
 
