@@ -143,15 +143,36 @@ sequenceDiagram
 
 ```mermaid
 graph LR
-    start(["feedback text + attachments"]) --> classify["classify_feedback"]
-    classify --> cust["get_customer_profile"]
-    classify --> guide["get_cs_guidelines"]
-    classify --> pol["get_policy"]
+    start(["feedback text + attachments"]) --> skills["Skills middleware:<br/>load /skills/cs-triage/SKILL.md"]
+    skills --> classify["classify_feedback"]
+    classify --> cust["get_customer_profile<br/>(bound server-side, no args)"]
+    classify --> guide["get_cs_guidelines<br/>pgvector cosine search"]
+    classify --> pol["get_policy<br/>pgvector cosine search<br/>(via policy-researcher subagent)"]
     cust --> report["generate_report"]
     guide --> report
     pol --> report
-    report -.->|interrupt_on| hitl{"HITL middleware"}
-    hitl -->|approve| done(["report persisted"])
-    hitl -->|edit| report
-    hitl -->|reject| rejected(["logged, no action"])
+    report -.->|interrupt_on, gate 1| hitl1{"HITL: approve report?"}
+    hitl1 -->|approve/edit| action["record_action<br/>(issue_refund / escalate_* /<br/>follow_up / log_only)"]
+    hitl1 -->|reject| rejected(["logged, no action"])
+    action -.->|interrupt_on, gate 2| hitl2{"HITL: approve action?"}
+    hitl2 -->|approve| done(["completed, action committed"])
+    hitl2 -->|reject| rejected
 ```
+
+Both HITL gates are skipped when `auto_mode=true`; the shell `execute` tool stays
+human-gated regardless of `auto_mode` (see `orchestrator.py::ALWAYS_REVIEWED_TOOLS`).
+
+### Agent tools and capabilities
+
+| Tool / capability | Source | Gated? |
+|---|---|---|
+| `classify_feedback` | LLM structured-output call | No |
+| `get_customer_profile` | Postgres, bound to the submission's `customer_id` server-side — the LLM cannot pass an arbitrary id | No |
+| `get_cs_guidelines` | Postgres + pgvector, cosine similarity over embedded CS guideline text | No |
+| `get_policy` | Postgres + pgvector, cosine similarity over embedded policy text; delegated to the `policy-researcher` subagent for context isolation | No |
+| `generate_report` | LLM structured-output call | **Yes** (`interrupt_on`) |
+| `record_action` | Postgres write (`agent_actions` table) | **Yes** (`interrupt_on`) |
+| `execute` (shell) | deepagents built-in | **Yes**, always, even in `auto_mode` |
+| Skills (`read_file`) | deepagents `FilesystemBackend`, `/skills/cs-triage/SKILL.md` loaded on demand | No |
+| Long-term memory | deepagents `StoreBackend` + `AsyncPostgresStore`, `/memories/customer_<id>.md`, namespaced per customer | Writes confined to `/memories/**` (`FilesystemPermission`) |
+| Context engineering | `SummarizationMiddleware` (offloads history on long runs) + the `policy-researcher` subagent (isolates retrieval context from the main loop) | N/A |
