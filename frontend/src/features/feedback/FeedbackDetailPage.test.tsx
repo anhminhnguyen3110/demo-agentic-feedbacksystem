@@ -16,7 +16,7 @@ vi.mock("../../api/client", async () => {
   }
 })
 
-import { reviewFeedback } from "../../api/client"
+import { getFeedback, reviewFeedback } from "../../api/client"
 import type { FeedbackDetail } from "../../api/client"
 
 function baseDetail(overrides: Partial<FeedbackDetail>): FeedbackDetail {
@@ -65,7 +65,8 @@ describe("FeedbackDetailPage", () => {
 
   it("shows review actions when the stream pauses for interrupt, and submits a decision", async () => {
     vi.stubGlobal("EventSource", MockEventSource as unknown as typeof EventSource)
-    vi.mocked(reviewFeedback).mockResolvedValue(
+    vi.mocked(reviewFeedback).mockResolvedValue(baseDetail({ status: "awaiting_review", report: null }))
+    vi.mocked(getFeedback).mockResolvedValueOnce(baseDetail({ status: "processing", report: null })).mockResolvedValue(
       baseDetail({
         status: "completed",
         report: {
@@ -148,6 +149,33 @@ describe("FeedbackDetailPage", () => {
     await waitFor(() =>
       expect(reviewFeedback).toHaveBeenCalledWith(45, { type: "respond", message: "The export button" }),
     )
+  })
+
+  it("advances to the next HITL gate after a decision, even when the review response itself omits pending_interrupt", async () => {
+    vi.stubGlobal("EventSource", MockEventSource as unknown as typeof EventSource)
+    let responded = false
+    vi.mocked(getFeedback).mockImplementation(async () =>
+      responded
+        ? baseDetail({ status: "awaiting_review", pending_interrupt: { tool: "generate_report", args: {} } })
+        : baseDetail({
+            status: "awaiting_review",
+            pending_interrupt: { tool: "ask_customer_question", args: { question: "Which feature is broken?" } },
+          }),
+    )
+    vi.mocked(reviewFeedback).mockImplementation(async () => {
+      responded = true
+      return baseDetail({ status: "awaiting_review", report: null })
+    })
+
+    renderAt("46")
+
+    await screen.findByText("Which feature is broken?")
+    const user = userEvent.setup()
+    await user.type(screen.getByPlaceholderText(/customer's answer/i), "The export button")
+    await user.click(screen.getByRole("button", { name: /submit answer/i }))
+
+    expect(await screen.findByRole("button", { name: /approve report/i })).toBeInTheDocument()
+    expect(screen.queryByText("Which feature is broken?")).not.toBeInTheDocument()
   })
 
   it("shows the report on a fresh page load if the submission was already completed earlier", async () => {

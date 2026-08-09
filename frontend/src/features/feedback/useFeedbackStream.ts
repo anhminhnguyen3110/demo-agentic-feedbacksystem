@@ -68,5 +68,13 @@ export function useFeedbackStream(submissionId: number | null) {
     return () => source.close()
   }, [submissionId])
 
-  return { state, events, pendingInterrupt }
+  function clearPendingInterrupt(): void {
+    setPendingInterrupt(null)
+  }
+
+  function syncStatus(status: string): void {
+    setState(KNOWN_STATUSES.includes(status as StreamState) ? (status as StreamState) : "error")
+  }
+
+  return { state, events, pendingInterrupt, clearPendingInterrupt, syncStatus }
 }

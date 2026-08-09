@@ -21,7 +21,7 @@ export default function FeedbackDetailPage() {
   const { id } = useParams<{ id: string }>()
   const parsedId = id ? Number(id) : null
   const submissionId = parsedId !== null && Number.isInteger(parsedId) ? parsedId : null
-  const { state, events, pendingInterrupt } = useFeedbackStream(submissionId)
+  const { state, events, pendingInterrupt, clearPendingInterrupt, syncStatus } = useFeedbackStream(submissionId)
   const { refresh } = useOutletContext<LayoutContext>()
   const [attachments, setAttachments] = useState<Attachment[]>([])
   const [actions, setActions] = useState<AgentAction[]>([])
@@ -30,30 +30,28 @@ export default function FeedbackDetailPage() {
   const [note, setNote] = useState("")
   const [error, setError] = useState<string | null>(null)
 
+  async function reloadSubmission(id: number, shouldApply: () => boolean = () => true): Promise<FeedbackDetail> {
+    const detail = await getFeedback(id)
+    if (shouldApply()) {
+      setResult(detail)
+      setActions(await listAgentActions(id).catch(() => []))
+    }
+    return detail
+  }
+
   useEffect(() => {
     if (submissionId === null) return
     let cancelled = false
     setError(null)
-    getFeedback(submissionId)
-      .then((detail) => {
-        if (!cancelled) setResult(detail)
-      })
-      .catch((err) => {
-        if (!cancelled) setError(err instanceof Error ? err.message : "failed to load feedback")
-      })
+    reloadSubmission(submissionId, () => !cancelled).catch((err) => {
+      if (!cancelled) setError(err instanceof Error ? err.message : "failed to load feedback")
+    })
     listAttachments(submissionId)
       .then((rows) => {
         if (!cancelled) setAttachments(rows)
       })
       .catch(() => {
         if (!cancelled) setAttachments([])
-      })
-    listAgentActions(submissionId)
-      .then((rows) => {
-        if (!cancelled) setActions(rows)
-      })
-      .catch(() => {
-        if (!cancelled) setActions([])
       })
     return () => {
       cancelled = true
@@ -70,8 +68,10 @@ export default function FeedbackDetailPage() {
     setReviewing(true)
     setError(null)
     try {
-      const detail = await reviewFeedback(submissionId, { type, message: note || undefined })
-      setResult(detail)
+      await reviewFeedback(submissionId, { type, message: note || undefined })
+      clearPendingInterrupt()
+      const detail = await reloadSubmission(submissionId)
+      syncStatus(detail.status)
       setNote("")
       refresh()
     } catch (err) {
