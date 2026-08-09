@@ -1,3 +1,5 @@
+import Spinner from "./Spinner"
+
 const STATUS_STYLES: Record<string, string> = {
   completed: "bg-emerald-100 text-emerald-700",
   awaiting_review: "bg-amber-100 text-amber-700",
@@ -16,6 +18,7 @@ export default function StatusPill({ status }: { status: string }) {
   const label = STATUS_LABELS[status] ?? status
   return (
     <span className={`inline-flex items-center gap-1 rounded-full px-2.5 py-0.5 text-xs font-medium ${style}`}>
+      {status === "processing" && <Spinner />}
       {label}
       {status === "awaiting_review" && <span aria-hidden="true">⚠</span>}
     </span>

@@ -60,7 +60,11 @@ cd backend && uv run python ../e2e/record_demo.py
 
 Drives the real stack in a real browser, records the session, and writes a fixed-length
 `e2e/output/demo.mp4` (ffmpeg comes from the `imageio-ffmpeg` wheel — nothing is installed
-system-wide).
+system-wide). Covers, in order: a detailed ticket with a screenshot as evidence, submitted
+through to a committed action with both HITL approvals live over SSE (see
+[docs/SAMPLE_RUNS.md #6](docs/SAMPLE_RUNS.md) for the exact scenario), then a tour of the
+Inbox, the Untriaged queue's bulk-select + "run agent" batch feature, and the Dashboard
+rollup.
 
 ---
 
