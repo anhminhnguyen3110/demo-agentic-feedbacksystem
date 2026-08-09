@@ -2,7 +2,7 @@ import pytest
 import sqlalchemy as sa
 
 from src.modules.feedback.models import CsGuideline, Customer, Policy
-from src.modules.feedback.seed_data import seed
+from src.modules.feedback.seed_data import CS_GUIDELINES, CUSTOMERS, POLICIES, seed
 
 
 @pytest.mark.asyncio
@@ -13,9 +13,11 @@ async def test_seed_populates_customers_policies_guidelines(db_session):
     policy_count = await db_session.scalar(sa.select(sa.func.count()).select_from(Policy))
     guideline_count = await db_session.scalar(sa.select(sa.func.count()).select_from(CsGuideline))
 
-    assert customer_count == 5
-    assert policy_count == 5
-    assert guideline_count == 5
+    # Asserted against the source lists, not a hardcoded number, so adding a
+    # seed entry never leaves this test silently stale.
+    assert customer_count == len(CUSTOMERS)
+    assert policy_count == len(POLICIES)
+    assert guideline_count == len(CS_GUIDELINES)
 
 
 @pytest.mark.asyncio

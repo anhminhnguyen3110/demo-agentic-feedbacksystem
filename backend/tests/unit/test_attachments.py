@@ -1,12 +1,26 @@
 import base64
 import io
 
+import pytest
+from langchain_core.messages import AIMessage
+
 from src.modules.feedback.attachments import (
     ALLOWED_MIME_TYPES,
     build_image_content_block,
+    describe_image,
     extract_text,
     validate_mime_type,
 )
+
+
+class _FakeVisionModel:
+    def __init__(self, content: str):
+        self._content = content
+        self.messages_seen = None
+
+    async def ainvoke(self, messages):
+        self.messages_seen = messages
+        return AIMessage(content=self._content)
 
 
 def test_validate_mime_type_accepts_allowed_and_rejects_others():
@@ -39,3 +53,22 @@ def test_extract_text_from_real_pdf():
     writer.write(buf)
     result = extract_text("application/pdf", buf.getvalue())
     assert result == ""
+
+
+@pytest.mark.asyncio
+async def test_describe_image_returns_the_vision_model_text():
+    fake = _FakeVisionModel("Error code ORD-500 is shown in a red banner.")
+
+    result = await describe_image("image/png", b"fakebytes", llm=fake)
+
+    assert result == "Error code ORD-500 is shown in a red banner."
+
+
+@pytest.mark.asyncio
+async def test_describe_image_sends_the_image_as_a_content_block():
+    fake = _FakeVisionModel("description")
+
+    await describe_image("image/png", b"fakebytes", llm=fake)
+
+    content = fake.messages_seen[0].content
+    assert content[1] == build_image_content_block("image/png", b"fakebytes")

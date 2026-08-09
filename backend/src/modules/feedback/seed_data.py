@@ -74,6 +74,7 @@ POLICIES: list[PolicyData] = [
     {"id": 3, "title": "Escalation Policy", "content": "Any report of data loss, security concern, or abusive language must be escalated to the engineering or trust-and-safety team immediately, regardless of customer tier."},
     {"id": 4, "title": "Billing Dispute Policy", "content": "Duplicate or erroneous charges are refunded in full once confirmed against the payment processor's transaction log, no tier restriction."},
     {"id": 5, "title": "Churn Retention Policy", "content": "Customers indicating intent to cancel due to price should be offered the next tier down or a 20% loyalty discount for 3 months before cancellation is processed."},
+    {"id": 6, "title": "Checkout Outage Policy", "content": "If a checkout or order submission fails and the customer provides screenshot or reproduction evidence, escalate to engineering within 1 business hour regardless of tier. Do not advise the customer to keep retrying payment until the outage is confirmed resolved, to avoid duplicate charges."},
 ]
 
 CS_GUIDELINES: list[GuidelineData] = [
@@ -82,6 +83,7 @@ CS_GUIDELINES: list[GuidelineData] = [
     {"id": 3, "category": "feature_request", "content": "For feature requests: log the request with customer tier and tenure for prioritization signal; no direct action required unless it blocks a paying customer's workflow."},
     {"id": 4, "category": "churn_risk", "content": "For churn risk: apply the Churn Retention Policy, offer a retention incentive, and flag the account for a follow-up call if tier is gold or silver."},
     {"id": 5, "category": "abuse_policy_violation", "content": "For abusive or policy-violating feedback: do not engage further, escalate per the Escalation Policy, and flag the account for trust-and-safety review."},
+    {"id": 6, "category": "checkout_failure", "content": "For checkout or order-page failures: use any attached screenshot as reproduction evidence, note the exact error code and how many times the customer retried, check the Checkout Outage Policy, and escalate to engineering immediately rather than asking the customer to retry payment again."},
 ]
 
 
