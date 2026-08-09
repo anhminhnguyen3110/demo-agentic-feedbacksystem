@@ -7,6 +7,7 @@ from langfuse.decorators import langfuse_context, observe
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 from src.infrastructure import storage
+from src.infrastructure.retry import with_retries
 from src.modules.feedback import attachments as attachments_mod
 from src.modules.feedback import crud
 from src.modules.feedback.agent.orchestrator import build_agent
@@ -148,13 +149,13 @@ async def _execute_agent_run(
                 submission.status = "processing"
                 await session.commit()
 
+            # Every attachment (image or PDF/text) is reduced to text at upload time
+            # (see FeedbackService.create) - the main agent model has no vision
+            # support, so it never sees a raw image content block.
             rows = await crud.get_attachments_for_submission(session, submission_id)
             content_blocks = [{"type": "text", "text": submission.text}]
             for row in rows:
-                if row.mime_type in ("image/png", "image/jpeg"):
-                    raw = await asyncio.to_thread(storage.get_object, row.object_key)
-                    content_blocks.append(attachments_mod.build_image_content_block(row.mime_type, raw))
-                elif row.extracted_text:
+                if row.extracted_text:
                     content_blocks.append({"type": "text", "text": row.extracted_text})
 
             agent, captured_reports, captured_classifications = build_agent(
@@ -364,7 +365,14 @@ class FeedbackService:
         for filename, mime_type, content in files:
             object_key = f"{submission.id}/{uuid.uuid4()}"
             await asyncio.to_thread(storage.put_object, object_key, content, mime_type)
-            extracted_text = await asyncio.to_thread(attachments_mod.extract_text, mime_type, content)
+            if mime_type in ("image/png", "image/jpeg"):
+                # A vision-capable call, not the pure-function PDF/text extraction
+                # below - runs through with_retries so a transient failure degrades
+                # to "no description" instead of failing the whole upload.
+                described = await with_retries(attachments_mod.describe_image, mime_type, content)
+                extracted_text = None if isinstance(described, dict) else described
+            else:
+                extracted_text = await asyncio.to_thread(attachments_mod.extract_text, mime_type, content)
             await crud.create_attachment(self.session, submission.id, filename, mime_type, object_key, extracted_text)
         return {"id": submission.id, "status": submission.status}
 

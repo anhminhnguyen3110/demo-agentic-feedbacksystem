@@ -13,6 +13,10 @@ class Settings(BaseSettings):
     nvidia_api_key: str = ""
     nvidia_base_url: str = "https://integrate.api.nvidia.com/v1"
     nvidia_model: str = "deepseek-ai/deepseek-v4-flash-0731"
+    # The main agent model has no vision support (confirmed live: it returns HTTP 200
+    # with an empty choices list instead of an error when sent an image). A separate
+    # vision-capable model describes image attachments once at upload time instead.
+    nvidia_vision_model: str = "meta/llama-3.2-11b-vision-instruct"
 
     langfuse_public_key: str = ""
     langfuse_secret_key: str = ""

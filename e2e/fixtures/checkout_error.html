@@ -1,0 +1,43 @@
+<!DOCTYPE html>
+<html>
+<head>
+<meta charset="utf-8">
+<style>
+  body { font-family: Arial, Helvetica, sans-serif; margin: 0; background: #eaeded; }
+  header { background: #131921; color: white; padding: 14px 24px; display: flex; align-items: center; gap: 24px; }
+  .logo { font-size: 22px; font-weight: bold; }
+  .logo span { color: #ff9900; }
+  .cart { margin-left: auto; font-size: 14px; }
+  main { max-width: 900px; margin: 24px auto; padding: 0 16px; }
+  h1 { font-size: 22px; font-weight: 400; }
+  .panel { background: white; border: 1px solid #ddd; border-radius: 4px; padding: 20px; margin-bottom: 16px; }
+  .error-banner { background: #fdf2f1; border: 1px solid #d13212; color: #c40000; padding: 14px 16px; border-radius: 4px;
+                  font-weight: bold; margin-bottom: 16px; }
+  .error-banner .code { font-weight: normal; color: #7a0000; font-size: 13px; display: block; margin-top: 4px; }
+  .item-row { display: flex; justify-content: space-between; padding: 10px 0; border-bottom: 1px solid #eee; }
+  .total-row { display: flex; justify-content: space-between; padding: 12px 0; font-weight: bold; font-size: 16px; }
+  button { background: #ffd814; border: 1px solid #fcd200; border-radius: 20px; padding: 10px 32px;
+           font-size: 14px; cursor: pointer; }
+  .spinner-note { color: #565959; font-size: 12px; margin-top: 6px; }
+</style>
+</head>
+<body>
+  <header>
+    <div class="logo">shop<span>market</span></div>
+    <div class="cart">Cart (1)</div>
+  </header>
+  <main>
+    <h1>Review your order</h1>
+    <div class="panel">
+      <div class="error-banner">
+        Something went wrong processing your order.
+        <span class="code">Error code: ORD-500 &middot; Reference: 8f2c-91ad-0033</span>
+      </div>
+      <div class="item-row"><span>Pro Plan Annual (renewal)</span><span>$499.00</span></div>
+      <div class="total-row"><span>Order total</span><span>$499.00</span></div>
+      <button>Place your order</button>
+      <div class="spinner-note">Attempted 3 times (2:14pm, 2:16pm, 2:21pm) - same error each time.</div>
+    </div>
+  </main>
+</body>
+</html>

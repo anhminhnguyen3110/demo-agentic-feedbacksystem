@@ -149,3 +149,62 @@ reproduction detail before deciding on engineering escalation."* No bug filed, n
 — the agent asks for more information instead of acting on a guess. (A second real run of the same text,
 submission #17, independently chose `log_only` instead of `follow_up` for the same ambiguous input —
 same grounding, a different reasonable call each time, not a hardcoded branch.)
+
+## 6. Image evidence + a freshly-seeded vector DB entry (submission #33)
+
+Every other sample run above reuses the 5 guidelines/5 policies seeded at project start. This run adds a
+6th policy and 6th CS guideline to the live pgvector store *after* the system was already running
+(`Checkout Outage Policy` / `checkout_failure` guideline, added straight into the running Postgres
+instance — see `backend/src/modules/feedback/seed_data.py`), then submits a report that should retrieve
+them — proof the agent is doing real cosine-similarity search over whatever is in the table, not matching
+against a fixed set of five categories it was tuned for.
+
+**Input**
+```
+customer_id: 1 (amy.chen@example.com, gold tier, existing Pro Plan Annual order)
+channel: web_form
+text: "I tried to complete my order for the Pro Plan Annual renewal today around 2pm. I added the item
+      to my cart, went to checkout, entered my card details, and when I clicked Place Order the page
+      just showed a spinning loader forever and then an error banner appeared saying Something went
+      wrong processing your order, Error code ORD-500. I tried three times, in Chrome and Safari, same
+      result every time. I was NOT charged according to my bank app, but I am worried I might be
+      charged multiple times if I keep retrying. I have attached a screenshot of the exact error I am
+      seeing. This is blocking my renewal and I need this fixed today."
+attachment: checkout_error.png — a mocked checkout page (e2e/fixtures/checkout_error.html, screenshotted
+            with Playwright; no real trademarked UI reproduced) showing a red "Something went wrong
+            processing your order" banner, error code ORD-500, and reference 8f2c-91ad-0033.
+```
+
+**Attachment pipeline**: the agent's main model (`deepseek-v4-flash-0731`) has no vision support — a raw
+HTTP probe against the NVIDIA endpoint confirmed it returns `200 OK` with an *empty* `choices` list for
+an image payload instead of a clean error, which the streaming client surfaces as
+`openai.APIError: Internal server error`. Fixed by describing the image once at upload time with a
+vision-capable model (`meta/llama-3.2-11b-vision-instruct`, confirmed live against the same NVIDIA
+account) and storing that description as the attachment's `extracted_text` — the same "extract now, read
+text later" shape already used for PDFs. The stored description correctly transcribed both the error
+code and the reference number from the actual screenshot:
+
+> "...the error message is written in red text and reads, 'Something went wrong processing your order.'
+> Below the error message, there is a reference number in black text that reads, '8f2c-91ad-0033.' ...
+> The error code is written in red text and reads, 'ORD-500.'"
+
+**Agent trace**: `classify_feedback` → `Technical Issue`, urgency `high`, confidence `0.95` ·
+`get_customer_profile` → found, gold tier, 36 months, existing Pro Plan Annual order · `get_cs_guidelines`
++ `get_policy` → **both ranked the newly-seeded checkout entries first** by cosine similarity, ahead of
+the pre-existing `billing_complaint`/`Escalation Policy` entries · `generate_report` → paused, approved ·
+`record_action` → paused, approved.
+
+**Final report**
+- Category: `Technical Issue` · Urgency: `high` · Confidence: `0.95`
+- Policy references (verbatim from the newly-seeded rows, not paraphrased from memory):
+  *"Checkout Outage Policy: checkout/order-submission failure with screenshot or reproduction evidence →
+  escalate to engineering within 1 business hour regardless of tier; do not advise retrying payment until
+  outage confirmed resolved (to avoid duplicate charges)."*
+- Summary cites the exact error code and reference number pulled from the image description, not just
+  the customer's prose.
+
+**Committed action**: `escalate_to_engineering` — *"Escalate reproducible checkout bug for Amy Chen (gold
+tier): Pro Plan Annual renewal submission fails with ORD-500 (reference 8f2c-91ad-0033) across Chrome and
+Safari, three retries, screenshot provided. Verify no duplicate/multiple charge was captured before any
+retry is allowed."* The action correctly follows the new policy's specific instruction (verify no
+duplicate charge before allowing a retry) rather than the generic bug-report guideline's default.
