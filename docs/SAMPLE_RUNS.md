@@ -130,9 +130,7 @@ text: "it doesn't work"
 ```
 
 Assessment error-handling requirement (a): what happens when classification is ambiguous. No product
-reference, no error message, no reproduction steps — about as vague as feedback gets. This is the exact
-submission shown live end-to-end in `e2e/output/demo.mp4`: real trace populating token by token, both
-HITL pauses, both real approve clicks, on camera.
+reference, no error message, no reproduction steps — about as vague as feedback gets.
 
 **Final report**
 - Category: `Technical Issue` · Urgency: `High` · Confidence: `0.6` (well below the other runs' 0.9+ —
@@ -158,6 +156,11 @@ Every other sample run above reuses the 5 guidelines/5 policies seeded at projec
 instance — see `backend/src/modules/feedback/seed_data.py`), then submits a report that should retrieve
 them — proof the agent is doing real cosine-similarity search over whatever is in the table, not matching
 against a fixed set of five categories it was tuned for.
+
+This is also the exact scenario driven live end-to-end in `e2e/output/demo.mp4` (same customer, same
+text, same screenshot) — real trace populating token by token, both HITL pauses, both real approve
+clicks, on camera. The recording then continues past the committed action into the rest of the console:
+the Inbox list, the Untriaged queue's bulk-select + "run agent" batch feature, and the Dashboard rollup.
 
 **Input**
 ```

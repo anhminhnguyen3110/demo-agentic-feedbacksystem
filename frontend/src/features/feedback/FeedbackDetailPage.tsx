@@ -1,4 +1,4 @@
-import { useEffect, useState } from "react"
+import { useEffect, useRef, useState } from "react"
 import { Link, useOutletContext, useParams } from "react-router-dom"
 import {
   AgentAction,
@@ -13,6 +13,7 @@ import {
 import { LayoutContext } from "../../components/Layout"
 import StatusPill from "../../components/StatusPill"
 import ConfidenceBar from "../../components/ConfidenceBar"
+import Spinner from "../../components/Spinner"
 import Markdown from "../../components/Markdown"
 import { relativeTime } from "../../lib/relativeTime"
 import { TraceEntry, useFeedbackStream } from "./useFeedbackStream"
@@ -29,6 +30,8 @@ export default function FeedbackDetailPage() {
   const [reviewing, setReviewing] = useState(false)
   const [note, setNote] = useState("")
   const [error, setError] = useState<string | null>(null)
+  const reportRef = useRef<HTMLDivElement>(null)
+  const scrolledToReportRef = useRef(false)
 
   async function reloadSubmission(id: number, shouldApply: () => boolean = () => true): Promise<FeedbackDetail> {
     const detail = await getFeedback(id)
@@ -62,6 +65,13 @@ export default function FeedbackDetailPage() {
     if (state !== "idle") refresh()
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [state])
+
+  useEffect(() => {
+    if (result?.report && !scrolledToReportRef.current) {
+      scrolledToReportRef.current = true
+      reportRef.current?.scrollIntoView?.({ behavior: "smooth", block: "start" })
+    }
+  }, [result])
 
   async function decide(type: "approve" | "reject" | "respond") {
     if (submissionId === null || reviewing) return
@@ -142,19 +152,30 @@ export default function FeedbackDetailPage() {
         <div className="space-y-6">
           <div className="rounded-xl border border-slate-200 bg-white p-4">
             <div className="mb-3 flex items-center justify-between">
-              <h2 className="font-semibold text-slate-900">Agent trace</h2>
+              <h2 className="flex items-center gap-2 font-semibold text-slate-900">
+                Agent trace
+                {status === "processing" && <Spinner className="text-blue-600" />}
+              </h2>
               <span className="text-xs text-slate-400">hover a step for the raw event · full detail in Langfuse</span>
             </div>
             <ol className="space-y-2 text-sm">
               {events.map((entry, index) => (
                 <TraceStep key={index} index={index} entry={entry} />
               ))}
-              {events.length === 0 && <li className="text-slate-400">Waiting for the agent to start…</li>}
+              {events.length === 0 && (
+                <li className="flex items-center gap-2 text-slate-400">
+                  <Spinner />
+                  Waiting for the agent to start…
+                </li>
+              )}
             </ol>
           </div>
 
           {report && (
-            <div className="rounded-xl border border-slate-200 bg-white p-4">
+            <div
+              ref={reportRef}
+              className="animate-[fadeInUp_0.3s_ease-out] rounded-xl border border-slate-200 bg-white p-4"
+            >
               <h2 className="mb-3 font-semibold text-slate-900">Feedback report</h2>
               <div className="grid grid-cols-2 gap-4 border-b border-slate-100 pb-4 sm:grid-cols-4">
                 <Stat label="Category" value={report.category} />
@@ -380,7 +401,7 @@ function TraceStep({ index, entry }: { index: number; entry: TraceEntry }) {
 
   if (entry.kind === "tokens") {
     return (
-      <li className="flex gap-3 border-b border-slate-50 pb-2 last:border-0">
+      <li className="flex animate-[fadeInUp_0.25s_ease-out] gap-3 border-b border-slate-50 pb-2 last:border-0">
         {number}
         <div className="min-w-0 flex-1">
           <span className="font-medium text-blue-700">Reasoning</span>
@@ -394,7 +415,10 @@ function TraceStep({ index, entry }: { index: number; entry: TraceEntry }) {
     const parsed = parseJson(entry.text)
     const message = (parsed?.error as string | undefined) ?? entry.text
     return (
-      <li className="flex gap-3 border-b border-slate-50 pb-2 last:border-0" title={entry.text}>
+      <li
+        className="flex animate-[fadeInUp_0.25s_ease-out] gap-3 border-b border-slate-50 pb-2 last:border-0"
+        title={entry.text}
+      >
         {number}
         <span className="min-w-0 flex-1 text-rose-600">{message}</span>
       </li>
@@ -418,7 +442,7 @@ function TraceStep({ index, entry }: { index: number; entry: TraceEntry }) {
     }
   }
   return (
-    <li className="flex gap-3 border-b border-slate-50 pb-2 last:border-0">
+    <li className="flex animate-[fadeInUp_0.25s_ease-out] gap-3 border-b border-slate-50 pb-2 last:border-0">
       {number}
       <div className="min-w-0 flex-1">
         <span className={`font-medium ${color}`} title={tooltip}>
